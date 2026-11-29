@@ -48,6 +48,26 @@ u32.GetSystemMetrics.argtypes = [ctypes.c_int]
 u32.GetSystemMetrics.restype = ctypes.c_int
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+u32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+u32.MonitorFromWindow.restype = wt.HANDLE
+u32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(_MONITORINFO)]
+u32.GetMonitorInfoW.restype = wt.BOOL
+MONITOR_DEFAULTTONEAREST = 2
+
+# 语言 ID 的低 16 位：0x0409 英语(美国)、0x0804 中文(简体)、0x0411 日语之类都按这个位置比对
+LANG_EN_US = 0x0409
+LANG_ZH_CN = 0x0804
+
+
 # ---------------------------------------------------------------- 键盘布局
 def layouts() -> list[int]:
     """系统里装了哪些键盘布局（HKL 句柄）。"""
@@ -59,37 +79,82 @@ def layouts() -> list[int]:
     return [int(arr[i] or 0) for i in range(max(0, got))]
 
 
+def _pair_from(allh: list[int]) -> tuple[int, int]:
+    """从一堆 HKL 里挑出一对「能互相切」的：(英文, 中文)。
+
+    挑法跟机器装什么语言无关，只看 HKL 的位：
+    - 英文：先找真的 en-US（低 16 位 0x0409），再找「中文(简体) - 美式键盘」-
+      那种也是直接打字母的美式键位，最后随便拿一个，保证英文这一头永远有东西发。
+    - 中文：优先低 16 位是 0x0804 且带独立 IME 号的（微软拼音、搜狗这类），
+      没有再退回任何 0x0804 布局。
+    - 两头撞成同一个 HKL 就当作没有中文目标：发同一个布局过去等于没切，
+      与其让用户以为切了，不如老老实实说切不了。
+    """
+    en = 0
+    for h in allh:
+        if (h & 0xFFFF) == LANG_EN_US:
+            en = h
+            break
+    if not en:
+        for h in allh:
+            if (h & 0xFFFF) == LANG_ZH_CN and ((h >> 16) & 0xFFFF) == LANG_EN_US:
+                en = h
+                break
+    if not en:
+        for h in allh:
+            if (h & 0xFFFF) == LANG_ZH_CN:
+                en = h
+                break
+    if not en and allh:
+        en = allh[0]
+
+    cn = 0
+    for h in allh:
+        if (h & 0xFFFF) != LANG_ZH_CN:
+            continue
+        hi = (h >> 16) & 0xFFFF
+        if (hi & 0xF000) != 0xE000:
+            # 高位没有 IME 标志（0xE0xx）就是「中文(简体) - 美式键盘」这种默认布局，
+            # 切过去照样只能打英文，先跳过，看有没有真输入法
+            continue
+        cn = h
+        break
+    if not cn:
+        for h in allh:
+            if (h & 0xFFFF) == LANG_ZH_CN:
+                cn = h
+                break
+    if cn and cn == en:
+        cn = 0
+    return en, cn
+
+
 def pick_english() -> int:
-    """挑一个「打了就是英文字母」的布局：优先真的 en-US，其次是中文输入法里那个美式键盘。"""
-    allh = layouts()
-    for h in allh:
-        if (h & 0xFFFF) == 0x0409:
-            return h
-    for h in allh:
-        if (h & 0xFFFF) == 0x0804 and ((h >> 16) & 0xFFFF) == 0x0409:
-            return h
-    return 0
+    """挑一个「打了就是英文字母」的布局。"""
+    return _pair_from(layouts())[0]
 
 
 def pick_chinese() -> int:
-    """挑一个能打出候选的中文布局。
+    """挑一个能打出候选的中文布局；机器上没有能切的中文布局就返回 0。"""
+    return _pair_from(layouts())[1]
 
-    微软拼音这类 IME 和「中文(简体) - 美式键盘」共用同一个 HKL（低 16 位 0x0804），
-    光看 HKL 分不出谁是谁 —— 所以这里先找带独立 IME 号的布局（高位不是 0x0409/0x0804），
-    找不到就退回 0x08040804：系统默认的微软拼音就挂在这个布局上，发过去能出候选。
-    """
+
+def hint() -> str:
+    """本机为什么切不了 / 缺什么，直接能贴到界面上的大白话。"""
     allh = layouts()
-    for h in allh:
-        if (h & 0xFFFF) != 0x0804:
-            continue
-        hi = (h >> 16) & 0xFFFF
-        if hi in (0x0409, 0x0804):
-            continue
-        return h
-    for h in allh:
-        if (h & 0xFFFF) == 0x0804:
-            return h
-    return 0
+    if not allh:
+        return "系统里一个键盘布局都没读到"
+    en, cn = _pair_from(allh)
+    if not en:
+        return "系统里没有英文键盘，也没有美式键位的中文布局"
+    if not cn:
+        if len(allh) == 1:
+            return (
+                "系统里只有一个中文布局，切不出第二档 —— "
+                "到「设置 → 时间和语言 → 语言」加一个「英语(美国)」，两个方向就都能切"
+            )
+        return "系统里没有中文输入法布局，只能切英文"
+    return ""
 
 
 def layout_name(hkl: int) -> str:
@@ -108,9 +173,11 @@ def layout_name(hkl: int) -> str:
 
 
 def describe() -> tuple[str, str]:
-    """(英文键盘名, 中文输入法名)，没认到就是空串。"""
-    en = pick_english()
-    cn = pick_chinese()
+    """(英文键盘名, 中文输入法名)，没认到就是空串。
+
+    名字取不到时按语言 ID 给个兜底串，界面上不会出现空括号。
+    """
+    en, cn = _pair_from(layouts())
     en_name = layout_name(en) or ("英语(美国)" if en else "")
     cn_name = layout_name(cn) or ("中文(简体)" if cn else "")
     return en_name, cn_name
@@ -158,15 +225,28 @@ def _proc_name(pid: int) -> str:
 
 
 def _covers_screen(hwnd: int) -> bool:
-    """窗口是不是几乎铺满整块屏 —— 无边框全屏的游戏都算。"""
+    """窗口是不是几乎铺满它所在的那块屏 —— 无边框全屏的游戏都算。
+
+    比的是窗口所在显示器的尺寸，不是主屏：多屏机器上游戏开在副屏也能认出来，
+    缩放不一样也不会误判。
+    """
     rect = wt.RECT()
     if not u32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rect)):
         return False
-    sw = u32.GetSystemMetrics(SM_CXSCREEN) or 1
-    sh = u32.GetSystemMetrics(SM_CYSCREEN) or 1
+    mi = _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(_MONITORINFO)
+    mon = u32.MonitorFromWindow(wt.HWND(hwnd), MONITOR_DEFAULTTONEAREST)
+    if mon and u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        area = mi.rcMonitor
+    else:
+        area = wt.RECT()
+        area.right = u32.GetSystemMetrics(SM_CXSCREEN) or 1
+        area.bottom = u32.GetSystemMetrics(SM_CYSCREEN) or 1
     w = rect.right - rect.left
     h = rect.bottom - rect.top
-    return w >= sw * 0.85 and h >= sh * 0.85
+    aw = max(1, area.right - area.left)
+    ah = max(1, area.bottom - area.top)
+    return w >= aw * 0.85 and h >= ah * 0.85
 
 
 # ---------------------------------------------------------------- 监听器
@@ -196,8 +276,7 @@ class ImeWatcher(QtCore.QObject):
     # ------------------------------------------------------------ 开关
     def start(self) -> bool:
         """开始盯。返回 True 表示真的接管了（系统里有能切的布局）。"""
-        self._hkl_en = pick_english()
-        self._hkl_cn = pick_chinese()
+        self._hkl_en, self._hkl_cn = _pair_from(layouts())
         if not self._hkl_en:
             self._running = False
             return False
@@ -233,10 +312,13 @@ class ImeWatcher(QtCore.QObject):
     def mode(self) -> str:
         return self._mode
 
+    @property
+    def can_chinese(self) -> bool:
+        """这台机器上有没有第二个能切过去的中文布局。"""
+        return bool(self._hkl_cn)
+
     def last_error(self) -> str:
-        if not pick_english():
-            return "系统里没找到英文键盘布局（控制面板 → 语言里加一个「英语(美国)」就行）"
-        return ""
+        return hint()
 
     # ------------------------------------------------------------ 判定
     def _is_game(self, hwnd: int) -> bool:

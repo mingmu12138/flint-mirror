@@ -853,25 +853,41 @@ async function recState(){
   }catch(e){}
   paintRec();
 }
+async function shotTopId(){
+  try{
+    var r = await fetch("/api/shots?t=" + T, {cache: "no-store"});
+    var d = await r.json();
+    return ((d && d.list && d.list[0]) || {}).id || "";
+  }catch(e){ return ""; }
+}
 $("shotnow").onclick = async function(){
   var b = this;
   b.disabled = true;
+  var before = await shotTopId();
   var j = await post("/api/shot_now");
   b.disabled = false;
   if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
   say("电脑在截了，等两秒", "var(--accent)");
-  setTimeout(function(){ loadShots(true); }, 1900);
+  setTimeout(async function(){
+    await loadShots(true);
+    var after = await shotTopId();
+    if(after === before) say("电脑没截到：游戏独占全屏时抓不了，切成窗口或无边框再试", "var(--warn)");
+  }, 2200);
 };
 $("recbtn").onclick = async function(){
   var b = this;
   b.disabled = true;
+  var want = !recOn;
   var j = await post("/api/rec");
   b.disabled = false;
   if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
-  recOn = !recOn;
+  recOn = want;
   paintRec();
-  say(recOn ? "已让电脑开录" : "已让电脑停录", "var(--accent)");
-  setTimeout(recState, 900);
+  say(want ? "已让电脑开录" : "已让电脑停录", "var(--accent)");
+  setTimeout(async function(){
+    await recState();
+    if(recOn !== want) say(want ? "电脑没开起来：缺录屏组件，或者屏幕被别的程序独占" : "电脑那边没停下来，等几秒再点", "var(--warn)");
+  }, 1400);
 };
 recState();
 setInterval(function(){ if(curPage === 2) recState(); }, 8000);

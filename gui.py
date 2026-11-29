@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.13.1"
+APP_VERSION = "v1.13.2"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1636,6 +1636,15 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-11-29 · v1.13.2",
+        [
+            "修：游戏模式五组开关以前在别的机器上可能悄没声地空转 —— 没管理员、没装那款启动器、屏调不动、音效没选设备、名单里没游戏进程，勾了都看不出为什么。现在开模式那一下的总结会把做不成的项点名说出来，成功的那几项后面跟上前提（比如关 Nagle 要重连网卡才生效）",
+            "修：输入法探测改成按布局号的低 16 位挑，跟这台机器装的是哪个语言无关。只有中文、没有第二档布局的机器会直接写「只能切英文」，不再装作两个方向都能切；装搜狗、QQ 拼音这类独立 IME 的机器会挑到它自己那个布局号。铺满屏幕的判定也改成按窗口所在的那块屏算，多显示器 + 缩放不一样也能认出全屏游戏",
+            "修：启动器名单补上 Riot Client 和 GOG Galaxy",
+            "新：手机按「让电脑截一张」改成先抓前台那个窗口（游戏），抓不到再整屏；前台是燧镜自己就先藏起来再截。电脑没截到、录屏没开起来，手机页会直接说原因，不再只让按钮弹回去",
+        ],
+    ),
     (
         "2026-11-29 · v1.13.1",
         [
@@ -6309,25 +6318,26 @@ class SettingsDialog(QtWidgets.QDialog):
 
         # 本机到底能不能切：一眼看清，省得勾了没反应找不到原因
         try:
-            _en_ok = bool(ime.pick_english())
-            _cn_ok = bool(ime.pick_chinese())
             _en_nm, _cn_nm = ime.describe()
+            _why = ime.hint()
         except Exception:  # noqa: BLE001
-            _en_ok = _cn_ok = False
             _en_nm = _cn_nm = ""
+            _why = ""
+        _en_ok = bool(_en_nm)
+        _cn_ok = bool(_cn_nm)
         if _en_ok and _cn_ok:
             _probe_txt = (
                 f"本机探测：英文键盘 ✓（{_en_nm}）　中文输入法 ✓（{_cn_nm}） —— 两个方向都能切。"
             )
         elif _en_ok:
             _probe_txt = (
-                "本机探测：英文键盘 ✓　中文输入法 ✗ —— 系统里没有中文输入法布局，"
-                "进游戏能切英文，但打字键只能停在英文。"
+                f"本机探测：英文键盘 ✓（{_en_nm}）　中文输入法 ✗ —— "
+                + (_why or "系统里没有第二个能切的中文布局，打字键只能停在英文。")
             )
         else:
             _probe_txt = (
                 "本机探测：没找到英文键盘布局 —— 这项会空转。"
-                "到「设置 → 时间和语言 → 语言」里加一个「英语(美国)」再回来。"
+                + (_why or "") + "到「设置 → 时间和语言 → 语言」里加一个「英语(美国)」再回来。"
             )
         probe = QtWidgets.QLabel(_probe_txt)
         probe.setObjectName("Small")
@@ -6341,6 +6351,7 @@ class SettingsDialog(QtWidgets.QDialog):
         )
         self.chk_gm_pause.setChecked(self._gm_opt("pause"))
         self.chk_gm_pause.setToolTip(
+            "认的是进程名：Steam、Epic、Ubisoft Connect、EA app、Battle.net、WeGame、Riot、GOG。"
             "挂起 = 冻结它的线程，不吃 CPU 也不占显卡；关模式时原样唤醒。"
             "被挂起的启动器在下游戏、聊天时不会动，别在下载中途开模式"
         )
@@ -6406,6 +6417,10 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.chk_gm_filter = QtWidgets.QCheckBox("开模式时自动开显示器滤镜")
         self.chk_gm_filter.setChecked(self._gm_opt("filter"))
+        self.chk_gm_filter.setToolTip(
+            "调的是显示器 Gamma 通道，集显直连或驱动不给权限的机器调不上；"
+            "调不上时开模式会当场说一句，不会假装开了"
+        )
         self.chk_gm_filter.toggled.connect(lambda v: self._set_gm_opt("filter", v))
         lay.addWidget(self.chk_gm_filter)
 
@@ -6420,6 +6435,7 @@ class SettingsDialog(QtWidgets.QDialog):
         note = QtWidgets.QLabel(
             "这些开关只管「开关模式时做什么」，不常驻、不后台偷跑；"
             "勾上之后下次按开模式才执行，关模式会把动过的东西逐项放回去。"
+            "哪一项这台机器做不了（没管理员、没那款启动器、屏调不动），开模式时会当场说出来。"
         )
         note.setObjectName("Small")
         note.setWordWrap(True)
@@ -8041,7 +8057,7 @@ class ToolsCard(QtWidgets.QFrame):
         # 延迟取：改完设置立刻生效，不用重启服务
         self.lan.recv_dir_provider = lambda: getattr(self.win.cfg, "recv_dir", "")
         # 手机页面上那两个按钮：截一张 / 开停录屏，都走电脑这边现成的动作
-        self.lan.shot_ask.connect(lambda: self.win.shot_full())
+        self.lan.shot_ask.connect(lambda: self.win.shot_remote())
         self.lan.rec_ask.connect(self.win.toggle_record)
         self.lan.rec_provider = lambda: bool(
             getattr(getattr(self.win, "recorder", None), "is_recording", False)
@@ -15979,7 +15995,10 @@ class MainWindow(QtWidgets.QWidget):
             return  # 已经在跑了：换键就够了，别打断当前那个窗口的状态
         if self.ime.start():
             if notes is not None:
-                notes.append("输入法待命")
+                if self.ime.can_chinese:
+                    notes.append("输入法待命")
+                else:
+                    notes.append("输入法：这台机器只有一个布局，只能切英文")
         else:
             msg = self.ime.last_error() or "输入法这块没接管成功，先照旧用"
             try:
@@ -15990,7 +16009,8 @@ class MainWindow(QtWidgets.QWidget):
     _GM_LAUNCHERS = (
         "steam.exe", "epicgameslauncher.exe", "ubisoftconnect.exe", "upc.exe",
         "origin.exe", "eaapp.exe", "eadesktop.exe", "battle.net.exe",
-        "galaxyclient.exe", "wegame.exe",
+        "galaxyclient.exe", "wegame.exe", "riotclientservices.exe",
+        "riotclientux.exe", "riotclientuxrender.exe", "goggalaxy.exe",
     )
 
     def _gm_apply_pause(self, notes=None) -> None:
@@ -16083,6 +16103,8 @@ class MainWindow(QtWidgets.QWidget):
         self._gm_prio = done
         if got and notes is not None:
             notes.append(f"{got} 个进程提优先级")
+        elif not got and notes is not None:
+            notes.append("提优先级：没找到游戏进程（在设置里填一下游戏 exe 名）")
 
     def _gm_restore_prio(self) -> None:
         done = getattr(self, "_gm_prio", None)
@@ -16122,6 +16144,8 @@ class MainWindow(QtWidgets.QWidget):
             )
         except Exception:  # noqa: BLE001
             self.toast("关 Nagle 要管理员权限，这次跳过", False)
+            if notes is not None:
+                notes.append("关 Nagle：要管理员，这次没做")
             return
         backup: list = []
         try:
@@ -16158,8 +16182,11 @@ class MainWindow(QtWidgets.QWidget):
             except Exception:  # noqa: BLE001
                 pass
         self._gm_nagle = backup
-        if backup and notes is not None:
-            notes.append("关 Nagle")
+        if notes is not None:
+            if backup:
+                notes.append("关 Nagle（网卡重连后生效）")
+            else:
+                notes.append("关 Nagle：这块机器没读到网卡配置")
 
     def _gm_restore_nagle(self) -> None:
         backup = getattr(self, "_gm_nagle", None)
@@ -16232,9 +16259,19 @@ class MainWindow(QtWidgets.QWidget):
             elif not win.isVisible():
                 win.show_window()
             win._apply_now()  # noqa: SLF001
-            self._gm_filter = True
-            if notes is not None:
-                notes.append("显示器滤镜")
+            live = False
+            try:
+                live = any(screenfilter.is_active(d) for d in screenfilter.devices())
+            except Exception:  # noqa: BLE001
+                live = False
+            if live:
+                self._gm_filter = True
+                if notes is not None:
+                    notes.append("显示器滤镜")
+            else:
+                self._gm_filter = False
+                if notes is not None:
+                    notes.append("显示器滤镜：这台机器 Gamma 通道被驱动锁了，没调上")
         except Exception:  # noqa: BLE001
             pass
 
@@ -16255,12 +16292,16 @@ class MainWindow(QtWidgets.QWidget):
         try:
             want, name, _err = self.audio_switch_target()
             if not want:
+                if notes is not None:
+                    notes.append("音效：还没选输出设备（去音效页选一个）")
                 return
             old = audioout.get_default_render()
             if (old or "").lower() == want.lower():
                 return
             ok, _msg = audioout.set_default_render(want)
             if not ok:
+                if notes is not None:
+                    notes.append("音效：切不过去（系统里这块设备可能已拔掉）")
                 return
             self._gm_audio = old
             self.refresh_audio_tray()
@@ -17114,6 +17155,30 @@ class MainWindow(QtWidgets.QWidget):
         if getattr(self, "_shot_restore", False):
             self.show()
             self._shot_restore = False
+        self._after_shot(path)
+
+    def shot_remote(self, label: str = "手机截屏") -> None:
+        """手机那边按了「让电脑截一张」：抓前台那个窗口，抓不到再整屏。
+
+        前台就是燧镜自己时先藏起来再截，不然截回来一张自己的界面没意义。
+        """
+        try:
+            mine = int(self.winId() or 0) if self.isVisible() else 0
+            if mine and ime.fg_hwnd() == mine:
+                self._shot_restore = True
+                self.hide()
+                QTimer.singleShot(260, lambda: self._do_full_shot(label))
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            pixmap = capture.grab_foreground_window()
+            if pixmap is None:
+                pixmap, _geo = capture.grab_screen()
+            path = capture.save_pixmap(pixmap, label)
+        except Exception as exc:  # noqa: BLE001
+            path = None
+            self.toast("截图失败：" + str(exc)[:40], False)
         self._after_shot(path)
 
     def shot_region(self) -> None:
