@@ -1642,6 +1642,8 @@ CHANGELOG = [
             "修：游戏模式五组开关以前在别的机器上可能悄没声地空转 —— 没管理员、没装那款启动器、屏调不动、音效没选设备、名单里没游戏进程，勾了都看不出为什么。现在开模式那一下的总结会把做不成的项点名说出来，成功的那几项后面跟上前提（比如关 Nagle 要重连网卡才生效）",
             "修：输入法探测改成按布局号的低 16 位挑，跟这台机器装的是哪个语言无关。只有中文、没有第二档布局的机器会直接写「只能切英文」，不再装作两个方向都能切；装搜狗、QQ 拼音这类独立 IME 的机器会挑到它自己那个布局号。铺满屏幕的判定也改成按窗口所在的那块屏算，多显示器 + 缩放不一样也能认出全屏游戏",
             "修：启动器名单补上 Riot Client 和 GOG Galaxy",
+            "新：设置页会把这台机器装的中文输入法全列出来 —— 微软拼音、搜狗、讯飞、QQ、百度、五笔这些都认得到。"
+            "它们不注册键盘布局，所以以前只看布局列表一个都看不见；现在读的是系统登记表，装了没启用也列得出来",
             "新：手机按「让电脑截一张」改成先抓前台那个窗口（游戏），抓不到再整屏；前台是燧镜自己就先藏起来再截。电脑没截到、录屏没开起来，手机页会直接说原因，不再只让按钮弹回去",
         ],
     ),
@@ -6343,6 +6345,19 @@ class SettingsDialog(QtWidgets.QDialog):
         probe.setObjectName("Small")
         probe.setWordWrap(True)
         lay.addWidget(probe)
+
+        # 装了哪些输入法：微软拼音、搜狗、讯飞这些全列出来，不只看系统自带那个
+        try:
+            _imes = ime.installed_imes()
+        except Exception:  # noqa: BLE001
+            _imes = []
+        if _imes:
+            _imes_lbl = QtWidgets.QLabel(
+                f"系统里装的中文输入法（共 {len(_imes)} 个）：" + "、".join(_imes)
+            )
+            _imes_lbl.setObjectName("Small")
+            _imes_lbl.setWordWrap(True)
+            lay.addWidget(_imes_lbl)
 
         # ---------- 后台抑制
         lay.addWidget(self._group("后台抑制"))

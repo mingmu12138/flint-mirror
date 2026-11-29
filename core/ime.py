@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 from ctypes import wintypes as wt
 
 from PySide6 import QtCore
@@ -148,6 +149,16 @@ def hint() -> str:
     if not en:
         return "系统里没有英文键盘，也没有美式键位的中文布局"
     if not cn:
+        try:
+            names = installed_imes()
+        except Exception:  # noqa: BLE001
+            names = []
+        if names:
+            few = "、".join(names[:3]) + ("等" if len(names) > 3 else "")
+            return (
+                f"这台机器装了 {few}，但当前会话还没加载它的键盘布局 —— "
+                "在任意窗口用一次这个输入法（或按一下 Win+Space），回来再看就能认到"
+            )
         if len(allh) == 1:
             return (
                 "系统里只有一个中文布局，切不出第二档 —— "
@@ -170,6 +181,205 @@ def layout_name(hkl: int) -> str:
         return buf.value[:n] if n else ""
     except Exception:  # noqa: BLE001
         return ""
+
+
+# ---------------------------------------------------------------- 装了哪些输入法
+# 市面上搜狗、讯飞、QQ、百度这些第三方输入法都是 TSF 输入法，不注册键盘布局，
+# GetKeyboardLayoutList 里根本看不到它们 —— 只有真的用过一次才会生成对应 HKL。
+# 想"认得出装了什么"，只能读注册表：
+#   1. 用户语言配置里启用了哪些（Control Panel\International\User Profile）
+#   2. TSF 输入法注册表（CTF\TIP）里的显示名
+#   3. 老式 IMM 输入法（Windows NT\CurrentVersion\IMM\IME）
+LANG_ZH = (0x00000804, 0x00000404, 0x00000C04)
+_GUID_RE = re.compile(r"\{[0-9A-Fa-f-]+\}")
+# 系统内置那几个显示名是英文的，翻成中文；第三方输入法自己就是中文名，原样用
+_NAME_MAP = {
+    "microsoft pinyin": "微软拼音",
+    "microsoft wubi": "微软五笔",
+    "microsoft changjie": "微软仓颉",
+    "microsoft quick": "微软速成",
+    "microsoft bopomofo": "微软注音",
+    "microsoft new phonetic": "微软新注音",
+    "chinese simplified - us keyboard": "中文(简体) - 美式键盘",
+}
+
+
+def _nice(name: str) -> str:
+    name = str(name or "").strip()
+    if not name:
+        return ""
+    return _NAME_MAP.get(name.lower(), name)
+
+
+def _tip_desc(clsid: str, lang: str, guid: str) -> str:
+    """TSF 输入法的显示名：先查用户级，再查机器级和 32 位视图。"""
+    import winreg
+
+    for hive, base in (
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\CTF\TIP"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\CTF\TIP"),
+    ):
+        try:
+            k = winreg.OpenKey(
+                hive, base + "\\" + clsid + "\\LanguageProfile\\" + lang + "\\" + guid
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        for val in ("Description", "Display Description", "Default"):
+            try:
+                v, _t = winreg.QueryValueEx(k, val)
+            except Exception:  # noqa: BLE001
+                continue
+            if str(v).strip():
+                return _nice(str(v))
+    return ""
+
+
+def _split_entry(nm: str):
+    """'0804:{clsid}{guid}' → (langid, clsid, guid)；不是简体中文输入法条目就 None。"""
+    if ":" not in nm:
+        return None
+    langid, rest = nm.split(":", 1)
+    if langid.lower() != "0804":
+        return None
+    esc = _GUID_RE.findall(rest)
+    if len(esc) < 2:
+        return None
+    return langid.lower(), esc[0], esc[1]
+
+
+def _profile_imes() -> list[str]:
+    """用户语言配置里真正启用的输入法（最准的一份）。"""
+    import winreg
+
+    out: list[str] = []
+    try:
+        root = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Control Panel\International\User Profile"
+        )
+    except Exception:  # noqa: BLE001
+        return out
+    for i in range(winreg.QueryInfoKey(root)[0]):
+        try:
+            lang = winreg.EnumKey(root, i)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            sk = winreg.OpenKey(root, lang)
+        except Exception:  # noqa: BLE001
+            continue
+        for j in range(winreg.QueryInfoKey(sk)[1]):
+            try:
+                nm, _val, _t = winreg.EnumValue(sk, j)
+            except Exception:  # noqa: BLE001
+                continue
+            ent = _split_entry(nm)
+            if not ent:
+                continue
+            langid, clsid, guid = ent
+            name = _tip_desc(clsid, "0x0000" + langid, guid)
+            if name:
+                out.append(name)
+    try:
+        winreg.CloseKey(root)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _all_tip_imes() -> list[str]:
+    """机器上登记的全部中文输入法（不区分有没有被启用）。"""
+    import winreg
+
+    out: list[str] = []
+    for hive, base in (
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\CTF\TIP"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\CTF\TIP"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP"),
+    ):
+        try:
+            root = winreg.OpenKey(hive, base)
+        except Exception:  # noqa: BLE001
+            continue
+        for i in range(winreg.QueryInfoKey(root)[0]):
+            try:
+                clsid = winreg.EnumKey(root, i)
+                lp = winreg.OpenKey(root, clsid + "\\LanguageProfile")
+            except Exception:  # noqa: BLE001
+                continue
+            for j in range(winreg.QueryInfoKey(lp)[0]):
+                try:
+                    lang = winreg.EnumKey(lp, j)
+                    lk = winreg.OpenKey(lp, lang)
+                except Exception:  # noqa: BLE001
+                    continue
+                if lang.lower() != "0x00000804":
+                    continue
+                for q in range(winreg.QueryInfoKey(lk)[0]):
+                    try:
+                        guid = winreg.EnumKey(lk, q)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    name = _tip_desc(clsid, lang, guid)
+                    if name:
+                        out.append(name)
+        try:
+            winreg.CloseKey(root)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _imm_imes() -> list[str]:
+    """老式 IMM 输入法（.ime 文件那种，Win7 时代留下的）。"""
+    import winreg
+
+    out: list[str] = []
+    try:
+        root = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows NT\CurrentVersion\IMM\IME"
+        )
+    except Exception:  # noqa: BLE001
+        return out
+    for i in range(winreg.QueryInfoKey(root)[0]):
+        try:
+            sub = winreg.EnumKey(root, i)
+            sk = winreg.OpenKey(root, sub)
+        except Exception:  # noqa: BLE001
+            continue
+        for val in ("Description", "Default"):
+            try:
+                v, _t = winreg.QueryValueEx(sk, val)
+            except Exception:  # noqa: BLE001
+                continue
+            if str(v).strip():
+                out.append(_nice(str(v)))
+                break
+    try:
+        winreg.CloseKey(root)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def installed_imes() -> list[str]:
+    """这台机器上装的中文输入法名字，去重保序。
+
+    用户真正启用过的排前面，然后才是装了没启用的；第三方输入法（搜狗 / 讯飞 /
+    QQ / 百度）只要装了就一定能在这里露名字，跟它注不注册键盘布局无关。
+    """
+    seen: list[str] = []
+    for src in (_profile_imes(), _all_tip_imes(), _imm_imes()):
+        for nm in src:
+            nm = str(nm or "").strip()
+            if not nm or nm in seen:
+                continue
+            # 「中文(简体) - 美式键盘」这类是键盘布局不是输入法，不算进去
+            if "美式键盘" in nm or "us keyboard" in nm.lower():
+                continue
+            seen.append(nm)
+    return seen
 
 
 def describe() -> tuple[str, str]:
