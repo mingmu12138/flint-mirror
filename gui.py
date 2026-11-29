@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.13.0"
+APP_VERSION = "v1.13.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1636,6 +1636,40 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-11-29 · v1.13.1",
+        [
+            "新：游戏模式那五组开关以前只记勾选、开模式什么都不做，现在真执行 —— 后台抑制挂起 Steam / Epic / 育碧 / EA / 战网 / WeGame 这些启动器（冻结线程，不杀进程，退出模式唤醒）；性能按勾选切电源计划，再按勾选给游戏进程提优先级（只认设置里填的进程名，没填就用前台铺满屏幕那个窗口）；网络给每块网卡写 TcpAckFrequency=1 / TCPNoDelay=1，要管理员，重连网卡生效；显示自动开帧率灯、自动应用显示器滤镜；音效切到「音频」页指定的输出设备。关模式逐项放回：原优先级、原注册表值、原音频设备，挂起的启动器唤醒",
+            "修：本机探测认不出微软拼音 —— 中文（简体）— 美式键盘和微软拼音共用一个布局号，原来被整片过滤掉，探测一直显示 ✗。现在先挑带独立 IME 的布局，挑不到就用共用号那套，并且把认到的名字写出来：英文键盘 ✓（英语(美国)）　中文输入法 ✓（微软拼音）",
+            "新：手机网页「文件」页顶上加了「让电脑截一张」和「开始录屏」——截完两秒内缩略图出现在下面，录着的时候按钮变「停止录屏」，页面每 8 秒对一次状态",
+        ],
+    ),
+    (
+        "2026-11-29 · v1.13.0",
+        [
+            "新：顶栏加了个放大镜，Ctrl+K 也能叫出来 —— 搜「截图」「投屏」「清缓存」「替换方块」都认，"
+            "回车直接跳过去或者直接把事做了；框是独立一层，点外面就收",
+            "改：设置左边七个变八个，「游戏模式」单独一页。输入法接管默认开；"
+            "后台抑制、性能、网络、显示、音效默认关，自己点",
+            "新：进游戏自动切英文输入法，40 毫秒轮询，不走键盘钩子；打字切换键默认 Enter，能改。"
+            "本机探测会写出认到的英文键盘和中文输入法名字",
+            "新：手机网页「文件」页能看最近 5 张电脑截图 —— 缩略图点开是原图，点「保存到手机」才下载",
+            "新：启动六秒后查一次 GitHub，有新版本才弹窗，带更新日志和「这个版本别再提醒」",
+            "新：关于页能贴激活码 FM-XXXX-XXXX-XXXX，本地对一遍，过了右上角显示称号",
+            "改：赞赏码挪到「关于」第一屏；新手引导从五页说明改成三步；求助包挪进「关于」页",
+            "补：投屏四步说明加一句「插上没反应先换根线」；手机页面顶部显示跟电脑端同一个版本号",
+        ],
+    ),
+    (
+        "2026-11-28 · v1.12.9",
+        [
+            "新：内置主题从 4 套扩到 8 套 —— 加了墨紫、橙黑、粉黑、粉白（亮底），"
+            "加上原有赛博青、白蓝、暗金、纯黑；粉白是第一个亮底主题，五个状态色单独压深过",
+            "改：主题列表改成卡片网格，外观面板一行 3 张、设置页一行 5 张，套数再多也不用横向拖",
+            "新：能自己配颜色 —— 只定底色、卡片底、主色、文字四个，描边、悬停、按下、状态色都从这四个推出来；"
+            "先点「应用预览」看，满意再「保存成主题」",
+        ],
+    ),
     (
         "2026-11-28 · v1.12.8",
         [
@@ -6277,14 +6311,18 @@ class SettingsDialog(QtWidgets.QDialog):
         try:
             _en_ok = bool(ime.pick_english())
             _cn_ok = bool(ime.pick_chinese())
+            _en_nm, _cn_nm = ime.describe()
         except Exception:  # noqa: BLE001
             _en_ok = _cn_ok = False
+            _en_nm = _cn_nm = ""
         if _en_ok and _cn_ok:
-            _probe_txt = "本机探测：英文键盘 ✓　中文输入法 ✓ —— 两个方向都能切。"
+            _probe_txt = (
+                f"本机探测：英文键盘 ✓（{_en_nm}）　中文输入法 ✓（{_cn_nm}） —— 两个方向都能切。"
+            )
         elif _en_ok:
             _probe_txt = (
-                "本机探测：英文键盘 ✓　中文输入法 ✗ —— 系统里没装拼音这类输入法，"
-                "进游戏能切英文，但打字键只能停在英文（装个微软拼音就有了）。"
+                "本机探测：英文键盘 ✓　中文输入法 ✗ —— 系统里没有中文输入法布局，"
+                "进游戏能切英文，但打字键只能停在英文。"
             )
         else:
             _probe_txt = (
@@ -6380,8 +6418,8 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addWidget(self.chk_gm_audio)
 
         note = QtWidgets.QLabel(
-            "老规矩：这些开关只管「开关模式时做什么」，不常驻、不后台偷跑。"
-            "有任何一项没生效，日志里会写明是哪一步断了。"
+            "这些开关只管「开关模式时做什么」，不常驻、不后台偷跑；"
+            "勾上之后下次按开模式才执行，关模式会把动过的东西逐项放回去。"
         )
         note.setObjectName("Small")
         note.setWordWrap(True)
@@ -8002,6 +8040,12 @@ class ToolsCard(QtWidgets.QFrame):
         self.lan.intel_refresh_ask.connect(self._on_intel_refresh_ask)
         # 延迟取：改完设置立刻生效，不用重启服务
         self.lan.recv_dir_provider = lambda: getattr(self.win.cfg, "recv_dir", "")
+        # 手机页面上那两个按钮：截一张 / 开停录屏，都走电脑这边现成的动作
+        self.lan.shot_ask.connect(lambda: self.win.shot_full())
+        self.lan.rec_ask.connect(self.win.toggle_record)
+        self.lan.rec_provider = lambda: bool(
+            getattr(getattr(self.win, "recorder", None), "is_recording", False)
+        )
 
         head = QtWidgets.QHBoxLayout()
         title = QtWidgets.QLabel("工具")
@@ -15943,6 +15987,303 @@ class MainWindow(QtWidgets.QWidget):
             except Exception:  # noqa: BLE001
                 pass
 
+    _GM_LAUNCHERS = (
+        "steam.exe", "epicgameslauncher.exe", "ubisoftconnect.exe", "upc.exe",
+        "origin.exe", "eaapp.exe", "eadesktop.exe", "battle.net.exe",
+        "galaxyclient.exe", "wegame.exe",
+    )
+
+    def _gm_apply_pause(self, notes=None) -> None:
+        """挂起启动器。suspend 不是杀进程，退出模式时原地唤醒，下载断一半接着走。"""
+        if not self._gm_flag("pause"):
+            return
+        try:
+            import psutil
+        except Exception:  # noqa: BLE001
+            return
+        held = getattr(self, "_gm_paused", None)
+        if not isinstance(held, list):
+            held = []
+        hit = []
+        for p in psutil.process_iter(["name"]):
+            try:
+                nm = str((p.info or {}).get("name") or "").lower()
+                if nm in self._GM_LAUNCHERS and p.pid not in held:
+                    p.suspend()
+                    held.append(p.pid)
+                    hit.append(nm[:-4])
+            except Exception:  # noqa: BLE001
+                continue
+        self._gm_paused = held
+        if hit and notes is not None:
+            notes.append("挂起 " + "、".join(sorted(set(hit))))
+
+    def _gm_restore_pause(self) -> None:
+        held = getattr(self, "_gm_paused", None)
+        if not isinstance(held, list) or not held:
+            self._gm_paused = []
+            return
+        try:
+            import psutil
+            for pid in held:
+                try:
+                    psutil.Process(pid).resume()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        self._gm_paused = []
+
+    def _gm_game_pids(self) -> list:
+        """库里勾的游戏进程；一个都没在跑就退到前台全屏窗口那个进程。"""
+        pids: list = []
+        names = set(self._gm_games() or [])
+        try:
+            import psutil
+            for p in psutil.process_iter(["name"]):
+                nm = str((p.info or {}).get("name") or "").lower()
+                if names and nm in names:
+                    pids.append(int(p.pid))
+        except Exception:  # noqa: BLE001
+            pass
+        if not pids:
+            try:
+                hw = ime.fg_hwnd()
+                if hw and ime._covers_screen(hw):  # noqa: SLF001
+                    pid = ime.pid_of(hw)
+                    if pid:
+                        pids.append(int(pid))
+            except Exception:  # noqa: BLE001
+                pass
+        return pids
+
+    def _gm_apply_prio(self, notes=None) -> None:
+        if not self._gm_flag("prio"):
+            return
+        try:
+            import psutil
+        except Exception:  # noqa: BLE001
+            return
+        want = psutil.HIGH_PRIORITY_CLASS
+        done = getattr(self, "_gm_prio", None)
+        if not isinstance(done, dict):
+            done = {}
+        got = 0
+        for pid in self._gm_game_pids():
+            try:
+                p = psutil.Process(pid)
+                old = p.nice()
+                if old == want:
+                    continue
+                p.nice(want)
+                done[pid] = old
+                got += 1
+            except Exception:  # noqa: BLE001
+                continue
+        self._gm_prio = done
+        if got and notes is not None:
+            notes.append(f"{got} 个进程提优先级")
+
+    def _gm_restore_prio(self) -> None:
+        done = getattr(self, "_gm_prio", None)
+        if not isinstance(done, dict) or not done:
+            self._gm_prio = {}
+            return
+        try:
+            import psutil
+            for pid, old in list(done.items()):
+                try:
+                    psutil.Process(pid).nice(old)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        self._gm_prio = {}
+
+    _GM_TCP_PATH = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+
+    def _gm_apply_nagle(self, notes=None) -> None:
+        """每块网卡写 TcpAckFrequency=1 / TCPNoDelay=1，原值留着退出时写回去。
+
+        要管理员（写 HKLM），没权限就只提示一句，不重试。
+        """
+        if not self._gm_flag("nagle"):
+            return
+        old = getattr(self, "_gm_nagle", None)
+        if isinstance(old, list) and old:
+            return
+        try:
+            import winreg
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            root = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, self._GM_TCP_PATH, 0, winreg.KEY_ALL_ACCESS
+            )
+        except Exception:  # noqa: BLE001
+            self.toast("关 Nagle 要管理员权限，这次跳过", False)
+            return
+        backup: list = []
+        try:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, idx)
+                except OSError:
+                    break
+                idx += 1
+                try:
+                    k = winreg.OpenKey(root, sub, 0, winreg.KEY_ALL_ACCESS)
+                except Exception:  # noqa: BLE001
+                    continue
+                rec = {"key": sub}
+                for nm in ("TcpAckFrequency", "TCPNoDelay"):
+                    try:
+                        v, _t = winreg.QueryValueEx(k, nm)
+                        rec[nm] = int(v)
+                    except Exception:  # noqa: BLE001
+                        rec[nm] = None
+                    try:
+                        winreg.SetValueEx(k, nm, 0, winreg.REG_DWORD, 1)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    winreg.CloseKey(k)
+                except Exception:  # noqa: BLE001
+                    pass
+                backup.append(rec)
+        finally:
+            try:
+                winreg.CloseKey(root)
+            except Exception:  # noqa: BLE001
+                pass
+        self._gm_nagle = backup
+        if backup and notes is not None:
+            notes.append("关 Nagle")
+
+    def _gm_restore_nagle(self) -> None:
+        backup = getattr(self, "_gm_nagle", None)
+        if not isinstance(backup, list) or not backup:
+            self._gm_nagle = []
+            return
+        try:
+            import winreg
+            root = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, self._GM_TCP_PATH, 0, winreg.KEY_ALL_ACCESS
+            )
+        except Exception:  # noqa: BLE001
+            self._gm_nagle = []
+            return
+        for rec in backup:
+            try:
+                k = winreg.OpenKey(root, rec.get("key", ""), 0, winreg.KEY_ALL_ACCESS)
+            except Exception:  # noqa: BLE001
+                continue
+            for nm in ("TcpAckFrequency", "TCPNoDelay"):
+                v = rec.get(nm)
+                try:
+                    if v is None:
+                        winreg.DeleteValue(k, nm)
+                    else:
+                        winreg.SetValueEx(k, nm, 0, winreg.REG_DWORD, int(v))
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                winreg.CloseKey(k)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            winreg.CloseKey(root)
+        except Exception:  # noqa: BLE001
+            pass
+        self._gm_nagle = []
+
+    def _gm_apply_fps(self, notes=None) -> None:
+        if not self._gm_flag("fps"):
+            return
+        if getattr(self.cfg, "fps_show", False):
+            return
+        try:
+            self.set_fps_enabled(True)
+            self._gm_fps = True
+            if notes is not None:
+                notes.append("帧率灯亮")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_restore_fps(self) -> None:
+        if not getattr(self, "_gm_fps", False):
+            return
+        self._gm_fps = False
+        try:
+            self.set_fps_enabled(False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_apply_filter(self, notes=None) -> None:
+        if not self._gm_flag("filter"):
+            return
+        try:
+            win = getattr(self, "filter_win", None)
+            if win is None:
+                self.filter_win = filterwin.FilterWindow(self.cfg)
+                win = self.filter_win
+                win.show_window()
+            elif not win.isVisible():
+                win.show_window()
+            win._apply_now()  # noqa: SLF001
+            self._gm_filter = True
+            if notes is not None:
+                notes.append("显示器滤镜")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_restore_filter(self) -> None:
+        if not getattr(self, "_gm_filter", False):
+            return
+        self._gm_filter = False
+        try:
+            win = getattr(self, "filter_win", None)
+            if win is not None:
+                win._restore_now()  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_apply_audio(self, notes=None) -> None:
+        if not self._gm_flag("audio"):
+            return
+        try:
+            want, name, _err = self.audio_switch_target()
+            if not want:
+                return
+            old = audioout.get_default_render()
+            if (old or "").lower() == want.lower():
+                return
+            ok, _msg = audioout.set_default_render(want)
+            if not ok:
+                return
+            self._gm_audio = old
+            self.refresh_audio_tray()
+            try:
+                self._rebind_music_output()
+            except Exception:  # noqa: BLE001
+                pass
+            if notes is not None:
+                notes.append("输出 → " + (name or "指定设备"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_restore_audio(self) -> None:
+        old = getattr(self, "_gm_audio", None)
+        if not old:
+            return
+        self._gm_audio = None
+        try:
+            audioout.set_default_render(old)
+            self.refresh_audio_tray()
+        except Exception:  # noqa: BLE001
+            pass
+
     def reload_ime_watcher(self) -> None:
         """设置页改了打字键：正在跑就按新键重挂一遍，没在跑就只记下来。"""
         if not getattr(self, "_gm_on", False):
@@ -15987,7 +16328,7 @@ class MainWindow(QtWidgets.QWidget):
                 if mon.timer.interval() < 5000:
                     mon.timer.setInterval(6000)
                     notes.append("采集降到 6 秒")
-            plan = self._gm_active_plan()
+            plan = self._gm_active_plan() if self._gm_flag("power") else ""
             if plan:
                 self._gm_plan = plan
                 high = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"  # 高性能
@@ -16012,10 +16353,16 @@ class MainWindow(QtWidgets.QWidget):
                         except Exception:  # noqa: BLE001
                             pass
             self._gm_apply_ime(notes)
+            self._gm_apply_fps(notes)
+            self._gm_apply_filter(notes)
+            self._gm_apply_audio(notes)
+            self._gm_apply_pause(notes)
+            self._gm_apply_nagle(notes)
+            self._gm_apply_prio(notes)
             self.toast("游戏模式已开：" + ("、".join(notes) if notes else "这台机器没什么好省的"))
         else:
             self._gm_restore()
-            self.toast("游戏模式已关，壁纸、采集频率、电源计划都放回去了")
+            self.toast("游戏模式已关，动过的东西都放回去了")
         self._gm_flash(on)
         btn = getattr(self, "gm_btn", None)
         if btn is not None and btn.isChecked() != on:
@@ -16055,6 +16402,12 @@ class MainWindow(QtWidgets.QWidget):
 
     def _gm_restore(self) -> None:
         """把游戏模式动过的东西一件件放回去。退出程序时也会走一次。"""
+        self._gm_restore_prio()
+        self._gm_restore_nagle()
+        self._gm_restore_pause()
+        self._gm_restore_fps()
+        self._gm_restore_filter()
+        self._gm_restore_audio()
         try:
             self.ime.stop()          # 输入法：把进游戏前那个布局还回去
         except Exception:  # noqa: BLE001

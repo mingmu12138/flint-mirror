@@ -72,19 +72,48 @@ def pick_english() -> int:
 
 
 def pick_chinese() -> int:
-    """挑一个真·中文输入法（拼音之类）。
+    """挑一个能打出候选的中文布局。
 
-    「中文(简体) - 美式键盘」的 HKL 是 0x08040804，看着像中文、其实打不出候选，
-    所以把它排掉；微软拼音那类是 0xE0xxxxxx 这种 IME 布局。
+    微软拼音这类 IME 和「中文(简体) - 美式键盘」共用同一个 HKL（低 16 位 0x0804），
+    光看 HKL 分不出谁是谁 —— 所以这里先找带独立 IME 号的布局（高位不是 0x0409/0x0804），
+    找不到就退回 0x08040804：系统默认的微软拼音就挂在这个布局上，发过去能出候选。
     """
-    for h in layouts():
+    allh = layouts()
+    for h in allh:
         if (h & 0xFFFF) != 0x0804:
             continue
         hi = (h >> 16) & 0xFFFF
         if hi in (0x0409, 0x0804):
             continue
         return h
+    for h in allh:
+        if (h & 0xFFFF) == 0x0804:
+            return h
     return 0
+
+
+def layout_name(hkl: int) -> str:
+    """布局的中文名字，给设置页显示「到底认到了什么」。"""
+    if not hkl:
+        return ""
+    try:
+        imm = ctypes.WinDLL("imm32", use_last_error=True)
+        imm.ImmGetDescriptionW.argtypes = [ctypes.c_void_p, wt.LPWSTR, wt.UINT]
+        imm.ImmGetDescriptionW.restype = wt.UINT
+        buf = ctypes.create_unicode_buffer(128)
+        n = imm.ImmGetDescriptionW(ctypes.c_void_p(hkl), buf, 128)
+        return buf.value[:n] if n else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def describe() -> tuple[str, str]:
+    """(英文键盘名, 中文输入法名)，没认到就是空串。"""
+    en = pick_english()
+    cn = pick_chinese()
+    en_name = layout_name(en) or ("英语(美国)" if en else "")
+    cn_name = layout_name(cn) or ("中文(简体)" if cn else "")
+    return en_name, cn_name
 
 
 def switch(hwnd: int, hkl: int) -> bool:

@@ -384,6 +384,10 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
   <div class="page" id="pg2">
     <div class="card">
       <div class="lab"><span>电脑截的图</span><span class="hint" id="shl">最近 5 张</span></div>
+      <div class="row" style="margin-top:10px">
+        <button id="shotnow" class="mini2">让电脑截一张</button>
+        <button id="recbtn" class="mini2 ghost">开始录屏</button>
+      </div>
       <div id="shots" class="shots"><div class="empty">电脑上还没截图</div></div>
       <div class="foot">往电脑上截完图，这里就有；点开看大图，再点「保存到手机」才进相册，不会偷偷存。</div>
     </div>
@@ -826,6 +830,51 @@ async function loadShots(force){
 $("svx").onclick = closeShot;
 $("shotview").onclick = function(e){ if(e.target === this) closeShot(); };
 document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeShot(); });
+
+/* ---------- 遥控：让电脑截一张 / 开停录屏 ---------- */
+async function post(path){
+  try{
+    var r = await fetch(path + "?t=" + T, {method: "POST", cache: "no-store"});
+    return await r.json();
+  }catch(e){ return null; }
+}
+var recOn = false;
+function paintRec(){
+  var b = $("recbtn");
+  if(!b) return;
+  b.textContent = recOn ? "停止录屏" : "开始录屏";
+  b.style.borderColor = recOn ? "var(--accent)" : "";
+}
+async function recState(){
+  try{
+    var r = await fetch("/api/rec_state?t=" + T, {cache: "no-store"});
+    var j = await r.json();
+    recOn = !!(j && j.rec);
+  }catch(e){}
+  paintRec();
+}
+$("shotnow").onclick = async function(){
+  var b = this;
+  b.disabled = true;
+  var j = await post("/api/shot_now");
+  b.disabled = false;
+  if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
+  say("电脑在截了，等两秒", "var(--accent)");
+  setTimeout(function(){ loadShots(true); }, 1900);
+};
+$("recbtn").onclick = async function(){
+  var b = this;
+  b.disabled = true;
+  var j = await post("/api/rec");
+  b.disabled = false;
+  if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
+  recOn = !recOn;
+  paintRec();
+  say(recOn ? "已让电脑开录" : "已让电脑停录", "var(--accent)");
+  setTimeout(recState, 900);
+};
+recState();
+setInterval(function(){ if(curPage === 2) recState(); }, 8000);
 
 /* ---------- 文件 ---------- */
 function fileIcon(name){
@@ -1295,6 +1344,8 @@ class LanBridge(QtCore.QObject):
     pushed = QtCore.Signal(str)             # 手机发来的文字
     intel_refresh_ask = QtCore.Signal(str)  # 手机想刷新某一块情报
     music_ask = QtCore.Signal(str)          # 手机要控电脑上的播放器
+    shot_ask = QtCore.Signal()              # 手机按了「截一张」
+    rec_ask = QtCore.Signal()               # 手机按了「开始 / 停止录屏」
     link = QtCore.Signal(bool, str)         # 手机连上 / 断开，后面跟一句"哪台机器"
 
     LINK_IDLE = 8.0                          # 手机每 2.5 秒 ping 一次，8 秒没动静就算断了
@@ -1329,6 +1380,7 @@ class LanBridge(QtCore.QObject):
         self.app_version = ""        # 电脑端版本号，由主窗口塞进来；手机端页面拿它显示
         self._shots: list[dict] = []  # 最近 5 张电脑截图，手机端看缩略图 / 存原图
         self._shot_seq = 0
+        self.rec_provider = None      # 无参，返回 True 表示电脑正在录屏
 
     # ---------------------------------------------------------------- 状态
     @property
@@ -1519,8 +1571,7 @@ class LanBridge(QtCore.QObject):
             except Exception:  # noqa: BLE001
                 pass
 
-    def shot_list(self) -> list[dict]:
-        return [
+    def shot_list(self) -> list[dict]:        return [
             {"id": s["id"], "name": s["name"], "mb": s["mb"],
              "ts": s["ts"], "thumb": bool(s.get("thumb"))}
             for s in self._shots
@@ -1892,6 +1943,16 @@ def _make_handler(bridge: LanBridge):
                     return
                 self._send_file(target)
                 return
+            if path == "/api/rec_state":
+                rec = False
+                try:
+                    fn = getattr(bridge, "rec_provider", None)
+                    rec = bool(fn()) if callable(fn) else False
+                except Exception:  # noqa: BLE001
+                    rec = False
+                body = json.dumps({"ok": True, "rec": rec}, ensure_ascii=False)
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
             if path == "/api/shots":
                 body = json.dumps({"ok": True, "list": bridge.shot_list()},
                                   ensure_ascii=False)
@@ -1918,6 +1979,20 @@ def _make_handler(bridge: LanBridge):
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = 0
+
+            if path == "/api/shot_now":
+                if length:
+                    self.rfile.read(length)
+                bridge.shot_ask.emit()
+                self._send(200, b'{"ok":true}', "application/json")
+                return
+
+            if path == "/api/rec":
+                if length:
+                    self.rfile.read(length)
+                bridge.rec_ask.emit()
+                self._send(200, b'{"ok":true}', "application/json")
+                return
 
             if path == "/api/push":
                 if length > MAX_TEXT:  # 剪贴板文字，不是传文件
