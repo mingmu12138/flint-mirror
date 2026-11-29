@@ -204,8 +204,17 @@ _NAME_MAP = {
 }
 
 
+def _clean_name(v) -> str:
+    """注册表里的显示名有时是资源引用（'@%SystemRoot%\\system32\\x.dll,-123'），
+    这种没法给人看，当没读到，让后面几级随便哪个能读的顶上。"""
+    s = str(v or "").strip()
+    if not s or s.startswith("@") or s.startswith("%") or ".dll" in s.lower():
+        return ""
+    return s
+
+
 def _nice(name: str) -> str:
-    name = str(name or "").strip()
+    name = _clean_name(name)
     if not name:
         return ""
     return _NAME_MAP.get(name.lower(), name)
@@ -231,8 +240,9 @@ def _tip_desc(clsid: str, lang: str, guid: str) -> str:
                 v, _t = winreg.QueryValueEx(k, val)
             except Exception:  # noqa: BLE001
                 continue
-            if str(v).strip():
-                return _nice(str(v))
+            nm = _clean_name(v)
+            if nm:
+                return _nice(nm)
     return ""
 
 
@@ -353,8 +363,9 @@ def _imm_imes() -> list[str]:
                 v, _t = winreg.QueryValueEx(sk, val)
             except Exception:  # noqa: BLE001
                 continue
-            if str(v).strip():
-                out.append(_nice(str(v)))
+            nm = _clean_name(v)
+            if nm:
+                out.append(_nice(nm))
                 break
     try:
         winreg.CloseKey(root)
