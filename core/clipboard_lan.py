@@ -261,6 +261,23 @@ align-items:center;gap:3px;white-space:nowrap}
 #clinlost button{margin:0;flex:1;padding:12px;border-radius:12px;font-size:13.5px}
 #clinlost #lostother{border-color:var(--card-bd);background:var(--tile);color:var(--fg2);font-weight:500}
 .head .ver{font-size:11px;color:var(--fg3,#8a9aa2);margin-top:5px;letter-spacing:.3px}
+/* 电脑截图：手机上看缩略图，点开是整张 */
+.shots{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.shots .th{display:block;position:relative;border-radius:11px;overflow:hidden;
+border:1px solid var(--card-bd);background:var(--tile);aspect-ratio:16/10}
+.shots .th img{width:100%;height:100%;object-fit:cover;display:block}
+.shots .th em{position:absolute;left:0;right:0;bottom:0;padding:2px 5px;font-style:normal;
+font-size:9.5px;color:#fff;background:linear-gradient(180deg,transparent,rgba(0,0,0,.55))}
+#shotview{position:fixed;inset:0;z-index:9998;display:none;align-items:center;
+justify-content:center;padding:16px;background:rgba(0,0,0,.87)}
+#shotview.on{display:flex}
+#shotview .svbox{width:100%;max-width:600px}
+#shotview img{max-width:100%;max-height:72vh;border-radius:14px;display:block;margin:0 auto}
+#shotview .svbtns{display:flex;gap:10px;margin-top:14px}
+#shotview a,#shotview button{margin:0;flex:1;padding:12px;border-radius:12px;font-size:13.5px;
+text-decoration:none;text-align:center;border:1px solid var(--accent-bd);
+background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inherit}
+#shotview #svx{border-color:var(--card-bd);background:var(--tile);color:var(--fg2);font-weight:500}
 </style>
 </head>
 <body class="glass">
@@ -366,6 +383,11 @@ align-items:center;gap:3px;white-space:nowrap}
   <!-- ============ 2 文件 ============ -->
   <div class="page" id="pg2">
     <div class="card">
+      <div class="lab"><span>电脑截的图</span><span class="hint" id="shl">最近 5 张</span></div>
+      <div id="shots" class="shots"><div class="empty">电脑上还没截图</div></div>
+      <div class="foot">往电脑上截完图，这里就有；点开看大图，再点「保存到手机」才进相册，不会偷偷存。</div>
+    </div>
+    <div class="card">
       <div class="lab"><span>电脑上的文件</span><span class="hint" id="fl"></span></div>
       <div id="files"><div class="empty">还没加载</div></div>
       <button id="ref" class="ghost">刷新列表</button>
@@ -430,6 +452,16 @@ align-items:center;gap:3px;white-space:nowrap}
         数据每秒从电脑上那个采集器取一次；CPU 温度没做，Windows 读不到准数，给假数字不如不给。<br>
         手机和电脑必须连在同一个 WiFi 下，换了网络要重新扫码。
       </div>
+    </div>
+  </div>
+</div>
+
+<div id="shotview">
+  <div class="svbox">
+    <img id="svimg" alt="">
+    <div class="svbtns">
+      <a id="svdl" download>保存到手机</a>
+      <button id="svx" class="ghost">关掉</button>
     </div>
   </div>
 </div>
@@ -597,7 +629,7 @@ function gotoPage(i){
   });
   $("wrap").scrollTop = 0;
   if(i === 1) loadIntel();
-  if(i === 2) loadFiles();
+  if(i === 2){ loadFiles(); loadShots(); }
 }
 document.querySelectorAll(".nav button").forEach(function(b){
   b.onclick = function(){ gotoPage(+b.dataset.p); };
@@ -745,6 +777,55 @@ $("iall").onclick = function(){
   setTimeout(function(){ intelRefresh("fake"); }, 240);
   setTimeout(function(){ intelRefresh("profit"); }, 360);
 };
+
+/* ---------- 电脑截图 ---------- */
+var lastShots = "";
+function shotUrl(sid, extra){
+  return "/api/shot?t=" + T + "&n=" + encodeURIComponent(sid) + (extra ? ("&" + extra) : "");
+}
+function closeShot(){
+  $("shotview").classList.remove("on");
+  $("svimg").src = "";
+}
+function openShot(s){
+  $("svimg").src = shotUrl(s.id);
+  $("svdl").href = shotUrl(s.id, "dl=1");
+  $("svdl").setAttribute("download", s.name || "shot.jpg");
+  $("shotview").classList.add("on");
+}
+async function loadShots(force){
+  try{
+    var r = await fetch("/api/shots?t=" + T, {cache: "no-store"});
+    var d = await r.json();
+    var list = (d && d.list) || [];
+    var sig = list.map(function(s){ return s.id + "|" + s.ts + "|" + s.mb; }).join("~");
+    if(!force && sig === lastShots) return;
+    lastShots = sig;
+    var box = $("shots");
+    if(!list.length){
+      box.innerHTML = '<div class="empty">电脑上还没截图</div>';
+      $("shl").textContent = "最近 5 张";
+      return;
+    }
+    box.innerHTML = "";
+    list.forEach(function(s){
+      var a = el("a", "th");
+      a.href = "javascript:;";
+      var im = new Image();
+      im.loading = "lazy";
+      im.alt = s.name || "";
+      im.src = shotUrl(s.id, "thumb=1");
+      a.appendChild(im);
+      a.appendChild(el("em", "", (s.ts || "") + " · " + (s.mb || 0) + "MB"));
+      a.onclick = function(e){ e.preventDefault(); openShot(s); };
+      box.appendChild(a);
+    });
+    $("shl").textContent = "最近 " + list.length + " 张 · 点开看大图";
+  }catch(e){}
+}
+$("svx").onclick = closeShot;
+$("shotview").onclick = function(e){ if(e.target === this) closeShot(); };
+document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeShot(); });
 
 /* ---------- 文件 ---------- */
 function fileIcon(name){
@@ -1007,6 +1088,8 @@ playIcon(false);
 look();
 pull();
 setInterval(pull, 2000);
+/* 停在「文件」页时慢慢刷一下截图缩略图，换了页就不刷 */
+setInterval(function(){ if(curPage === 2) loadShots(); }, 8000);
 if(Q.get("pg")) gotoPage(+Q.get("pg"));
 
 /* ---- 断线自检：每隔 2.5 秒问一次电脑还在不在，没应答就出遮罩 ---- */
@@ -1244,6 +1327,8 @@ class LanBridge(QtCore.QObject):
         self._link_timer.timeout.connect(self._poll_link)
         self.clip_provider = None    # 无参，返回剪贴板开关是否启用
         self.app_version = ""        # 电脑端版本号，由主窗口塞进来；手机端页面拿它显示
+        self._shots: list[dict] = []  # 最近 5 张电脑截图，手机端看缩略图 / 存原图
+        self._shot_seq = 0
 
     # ---------------------------------------------------------------- 状态
     @property
@@ -1383,6 +1468,72 @@ class LanBridge(QtCore.QObject):
             return bool(self.clip_provider())
         except Exception:  # noqa: BLE001
             return True
+
+    # ---------------------------------------------------------------- 电脑截图
+    SHOT_MAX = 5        # 只留最近这么多张，避免手机端堆成相册
+
+    def _shot_dir(self) -> Path:
+        d = Path(tempfile.gettempdir()) / "fm_lan_shots"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return d
+
+    def push_shot(self, path) -> None:
+        """电脑截完一张，顺手塞给手机看：缩略图现生成，原图不复制、不落第二份。"""
+        try:
+            src = Path(str(path))
+            if not src.is_file():
+                return
+            size = int(src.stat().st_size)
+        except Exception:  # noqa: BLE001
+            return
+        if size > (80 << 20):       # 80MB 以上不往里塞，手机也懒得看
+            return
+        self._shot_seq += 1
+        sid = "s%d" % self._shot_seq
+        thumb = ""
+        try:
+            from PySide6.QtGui import QImage
+            img = QImage(str(src))
+            if not img.isNull():
+                img = img.scaled(520, 520, QtCore.Qt.KeepAspectRatio,
+                                 QtCore.Qt.SmoothTransformation)
+                dst = self._shot_dir() / (sid + ".jpg")
+                if img.save(str(dst), "JPG", 82):
+                    thumb = dst.name
+        except Exception:  # noqa: BLE001
+            thumb = ""
+        self._shots.append({
+            "id": sid, "path": str(src), "name": src.name,
+            "mb": round(size / 1048576.0, 2), "ts": time.strftime("%H:%M"),
+            "thumb": thumb,
+        })
+        while len(self._shots) > self.SHOT_MAX:
+            old = self._shots.pop(0)
+            try:
+                f = self._shot_dir() / str(old.get("thumb") or "")
+                if f.is_file():
+                    f.unlink()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def shot_list(self) -> list[dict]:
+        return [
+            {"id": s["id"], "name": s["name"], "mb": s["mb"],
+             "ts": s["ts"], "thumb": bool(s.get("thumb"))}
+            for s in self._shots
+        ]
+
+    def shot_path(self, sid: str, thumb: bool = False):
+        """按 id 取文件；取不到返回 (None, "")。路径只认自己记下的，不吃外来路径。"""
+        for s in self._shots:
+            if s.get("id") == sid:
+                if thumb and s.get("thumb"):
+                    return self._shot_dir() / str(s["thumb"]), s["name"]
+                return Path(s["path"]), s["name"]
+        return None, ""
 
     # ---------------------------------------------------------------- 配对码
     def pair_code(self, refresh: bool = False) -> str:
@@ -1598,8 +1749,11 @@ def _make_handler(bridge: LanBridge):
             return ok
 
         # -------------------------------------------------------- 下载
-        def _send_file(self, path: Path) -> None:
-            size = path.stat().st_size
+        def _send_file(self, path: Path, inline: bool = False, name: str = "") -> None:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return self._send(404, b"gone")
             rng = self.headers.get("Range") or ""
             start, end = 0, size - 1
             if rng.startswith("bytes="):
@@ -1632,10 +1786,11 @@ def _make_handler(bridge: LanBridge):
             # 整条名字都是中文时 ascii 只剩扩展名的点，兜底成 flint.扩展名
             if not stem.strip("_ ."):
                 ascii_name = "flint" + ("." + ext if ext else "")
+            disp = "inline" if inline else "attachment"
             self.send_header(
                 "Content-Disposition",
-                'attachment; filename="%s"; filename*=UTF-8\'\'%s'
-                % (ascii_name, quote(path.name)),
+                '%s; filename="%s"; filename*=UTF-8\'\'%s'
+                % (disp, ascii_name, quote(name or path.name)),
             )
             self.end_headers()
             try:
@@ -1736,6 +1891,21 @@ def _make_handler(bridge: LanBridge):
                     self._send(404, b"not found")
                     return
                 self._send_file(target)
+                return
+            if path == "/api/shots":
+                body = json.dumps({"ok": True, "list": bridge.shot_list()},
+                                  ensure_ascii=False)
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
+            if path == "/api/shot":
+                sid = self._q("n")
+                thumb = self._q("thumb") == "1"
+                p, nm = bridge.shot_path(sid, thumb)
+                if p is None or not p.is_file():
+                    self._send(404, b"not found")
+                    return
+                self._send_file(p, inline=self._q("dl") != "1",
+                                name=p.name if thumb else nm)
                 return
             self._send(404, b"not found")
 

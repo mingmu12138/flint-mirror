@@ -658,6 +658,8 @@ class Config:
         self.guide_done: bool = False
         # badge：群友/内测的专属称号，空 = 不显示
         self.badge: str = ""
+        # license：激活码本体，验过才留；称号由它推出来
+        self.license: str = ""
         # 游戏服务器地址（可选）：测速时额外打这个，填 "host" 或 "host:端口"
         self.ping_host: str = ""
         # 悬浮窗贴哪一侧：left / right
@@ -783,6 +785,7 @@ class Config:
         self.upd_skip = str(raw.get("upd_skip", "") or "").strip()[:24]
         self.guide_done = bool(raw.get("guide_done", False))
         self.badge = str(raw.get("badge", "") or "").strip()[:16]
+        self.license = str(raw.get("license", "") or "").strip()[:24]
         self.audio_a = str(raw.get("audio_a", "") or "").strip()
         self.audio_b = str(raw.get("audio_b", "") or "").strip()
         self.ping_host = str(raw.get("ping_host", "") or "").strip()
@@ -1096,6 +1099,7 @@ class Config:
             "upd_skip": getattr(self, "upd_skip", ""),
             "guide_done": bool(getattr(self, "guide_done", False)),
             "badge": getattr(self, "badge", ""),
+            "license": getattr(self, "license", ""),
             "ping_host": self.ping_host,
             "hotkeys": dict(self.hotkeys),
             "close_to_tray": self.close_to_tray,

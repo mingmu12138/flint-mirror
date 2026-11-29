@@ -6447,6 +6447,28 @@ class SettingsDialog(QtWidgets.QDialog):
             rw_tap.setStyleSheet("color:#ffc9c9;font-size:11px;")
             self.reward_qr.hide()
 
+        # ---- 激活码：只在本机校验，换一个右上角称号
+        lay.addWidget(self._group("激活码"))
+        lic_row = QtWidgets.QHBoxLayout()
+        self.lic_edit = QtWidgets.QLineEdit(str(getattr(self.cfg, "license", "") or ""))
+        self.lic_edit.setPlaceholderText("FM-XXXX-XXXX-XXXX")
+        self.lic_edit.setMaxLength(24)
+        self.lic_edit.setToolTip("贴作者给你的那串；只在本机对一遍，不联网、不上传")
+        lic_row.addWidget(self.lic_edit, 1)
+        self.lic_btn = QtWidgets.QPushButton("激活")
+        self.lic_btn.setObjectName("Primary")
+        self.lic_btn.setToolTip("验过就记住，下次开机还在")
+        self.lic_btn.clicked.connect(self._apply_license)
+        lic_row.addWidget(self.lic_btn)
+        lay.addLayout(lic_row)
+        _badge_now = str(getattr(self.cfg, "badge", "") or "").strip()
+        self.lic_state = QtWidgets.QLabel(
+            ("当前称号：" + _badge_now) if _badge_now else "还没有称号，右上角那块是空的"
+        )
+        self.lic_state.setWordWrap(True)
+        self.lic_state.setStyleSheet("color:#9aa4b4;font-size:11.5px;")
+        lay.addWidget(self.lic_state)
+
         # ---- 更新
         lay.addWidget(self._group("更新"))
         self.upd_state = QtWidgets.QLabel("点「检查更新」，看看本机有没有更新的安装包")
@@ -6579,6 +6601,34 @@ class SettingsDialog(QtWidgets.QDialog):
                 self.cfg.save()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _apply_license(self) -> None:
+        """验一遍激活码，过了就存下并把右上角称号刷出来。"""
+        from core import license as lc
+
+        code = (self.lic_edit.text() or "").strip()
+        if not code:
+            self.lic_state.setText("先把码贴进去再点激活")
+            return
+        title = lc.title_of(code)
+        if not title:
+            self.lic_state.setText("这串对不上 —— 多半是抄漏了，注意 O/0、I/1 容易混")
+            self.lic_state.setStyleSheet("color:#ffc9c9;font-size:11.5px;")
+            return
+        code = lc.tidy(code)
+        self.cfg.license = code
+        self.cfg.badge = title
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        self.lic_edit.setText(code)
+        self.lic_state.setText("已激活：" + title + "　右上角现在就亮")
+        self.lic_state.setStyleSheet("color:#9aa4b4;font-size:11.5px;")
+        try:
+            self.win._refresh_badge()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _check_update(self) -> None:
         from core import updater as up
@@ -13636,6 +13686,13 @@ class MainWindow(QtWidgets.QWidget):
         self.skin_btn.clicked.connect(self.open_skin_panel)
         head.addWidget(self.skin_btn)
 
+        # 右上角称号：填了激活码才会出来
+        self.badge_lbl = QtWidgets.QLabel()
+        self.badge_lbl.setObjectName("Badge")
+        self.badge_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.badge_lbl.setToolTip("激活码换来的称号")
+        head.addWidget(self.badge_lbl)
+
         self.native_hint = QtWidgets.QLabel()
         self.native_hint.setObjectName("NativeHint")
         self.native_hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -13659,6 +13716,7 @@ class MainWindow(QtWidgets.QWidget):
         head.addWidget(self.btn_close)
         head.setContentsMargins(18, 14, 18, 9)
         outer.insertLayout(0, head)  # 标题栏常驻，切页也在
+        self._refresh_badge()
 
         # 工具页 / 模组页：先把空页建好，下面再各自往里塞内容
         self.tools_page = QtWidgets.QWidget()
@@ -16755,12 +16813,44 @@ class MainWindow(QtWidgets.QWidget):
             self.toast("没抓到前台窗口，换个目标再试", False)
         self._after_shot(path)
 
+    def _refresh_badge(self) -> None:
+        """右上角称号：cfg.badge 有字就亮出来，没有就收起。"""
+        lbl = getattr(self, "badge_lbl", None)
+        if lbl is None:
+            return
+        txt = str(getattr(self.cfg, "badge", "") or "").strip()
+        if not txt:
+            # 自愈：存过激活码但称号被清掉了，就从码里推回来
+            from core import license as lc
+
+            _t = lc.title_of(str(getattr(self.cfg, "license", "") or ""))
+            if _t:
+                txt = _t
+                self.cfg.badge = _t
+                try:
+                    self.cfg.save()
+                except Exception:  # noqa: BLE001
+                    pass
+        if not txt:
+            lbl.clear()
+            lbl.hide()
+            return
+        lbl.setText(txt)
+        lbl.show()
+
     def _after_shot(self, path) -> None:
         if path is None:
             return
         self.toast("截图已保存：" + path.name)
         if self.tray is not None:
             self.tray.showMessage(APP_NAME, "已保存 " + path.name)
+        # 顺手塞给手机端：文件页最近 5 张，缩略图 + 点开存原图
+        lan = getattr(getattr(self, "tools_card", None), "lan", None)
+        if lan is not None:
+            try:
+                lan.push_shot(path)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ------------------------------------------------------------ 录屏
     def toggle_record(self) -> None:
