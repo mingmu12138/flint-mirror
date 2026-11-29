@@ -467,6 +467,7 @@ HOTKEY_ACTIONS = [
     ("music_toggle", "音乐 播放 / 暂停", "Ctrl+Alt+P"),
     ("music_next", "音乐 下一首", "Ctrl+Alt+N"),
     ("music_prev", "音乐 上一首", "Ctrl+Alt+J"),
+    ("autoclick", "鼠标连点 开 / 停", "Ctrl+Alt+C"),
 ]
 DEFAULT_HOTKEYS = {key: default for key, _label, default in HOTKEY_ACTIONS}
 HOTKEY_LABEL = {key: label for key, label, _default in HOTKEY_ACTIONS}
@@ -646,7 +647,7 @@ class Config:
         self.gm_plan: str = ""
         self.gm_res: List[int] = []
         # ---- v1.13 新增
-        # gm_opts：游戏模式里那六组开关。空 dict = 全按默认（只有输入法开）
+        # gm_opts：游戏模式里那几组开关。空 dict = 全按默认（只有输入法开）
         self.gm_opts: dict = {}
         # gm_ime_key：打字切换键，默认 Enter
         self.gm_ime_key: str = "Enter"

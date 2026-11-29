@@ -33,7 +33,7 @@ from core import (ace, artwork, audioout, automation, cacheclean, crosshair, cap
                     clipboard_lan, fps_hud, ipc, ime, netspeed, power, recorder, replay, scaling, spec,
                     startup, steamaccount, steamlib, steamnames, storage, store, sysmon, theme,
                     traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
-                    mcwin, macro, hwreport)
+                    mcwin, macro, hwreport, autoclick)
 from core import player as mplayer
 from core.hotkey import (
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK, HotkeyManager,
@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.14.0"
+APP_VERSION = "v1.14.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1636,6 +1636,19 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-11-30 · v1.14.1",
+        [
+            "新：鼠标连点进了工具页「实用」组第一格，点开是一个独立小窗 —— 选左 / 中 / 右键、1 到 50 次每秒，"
+            "按按钮或 Ctrl+Alt+C 都能开停，标题旁实时写「左键 · 10 次/秒 · 已点 N」。"
+            "它在光标当前位置按、不动鼠标，所以不会点回自己；关掉小窗、退出程序、点「全部还原」都会停",
+            "改：键鼠宏从「自动化」面板底下那个按钮搬到工具页，单独一格，点格直接开录。"
+            "录制、保存、回放、速度、循环、只在游戏前台动手、F12 急停，一样没动",
+            "新：游戏模式多一个「开模式时自动开回放缓冲」，勾上就跟着模式一起开，退出模式自己停",
+            "修：这两个新格跟别的工具格同规格 —— 118×124、图标 + 名称 + 状态 +「内置」角标，"
+            "图标视图和列表视图都跟着切，不再是横在顶上的一条",
+        ],
+    ),
     (
         "2026-11-29 · v1.14.0",
         [
@@ -6282,6 +6295,7 @@ class SettingsDialog(QtWidgets.QDialog):
         "fps": False,     # 帧率灯
         "filter": False,  # 显示器滤镜
         "audio": False,   # 音频输出切默认设备
+        "replay": False,  # 开模式时自动开回放缓冲（退出模式只收自己开的那份）
     }
 
     def _gm_opt(self, key: str) -> bool:
@@ -6520,6 +6534,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self.chk_gm_filter.toggled.connect(lambda v: self._set_gm_opt("filter", v))
         lay.addWidget(self.chk_gm_filter)
 
+        # ---------- 回放
+        self.chk_gm_replay = QtWidgets.QCheckBox("开模式时自动开回放缓冲")
+        self.chk_gm_replay.setChecked(self._gm_opt("replay"))
+        self.chk_gm_replay.setToolTip(
+            "进游戏就把回放缓冲带起来，保留最近 12 分钟，随时能按 Ctrl+Alt+B 存下来；"
+            "本来就在跑的不会重复开，退出模式时只停这次自己开的那份，你手动开的继续留着"
+        )
+        self.chk_gm_replay.toggled.connect(lambda v: self._set_gm_opt("replay", v))
+        lay.addWidget(self.chk_gm_replay)
+
         # ---------- 音效
         lay.addWidget(self._group("音效"))
         self.chk_gm_audio = QtWidgets.QCheckBox("开模式时切到下面这台输出设备")
@@ -6556,7 +6580,7 @@ class SettingsDialog(QtWidgets.QDialog):
         row_btn.setSpacing(8)
         b_rec = QtWidgets.QPushButton("只保留推荐项")
         b_rec.setObjectName("Ghost")
-        b_rec.setToolTip("输入法开；后台抑制、电源、优先级、Nagle、帧率灯、滤镜、音频全打回默认关")
+        b_rec.setToolTip("输入法开；后台抑制、电源、优先级、Nagle、帧率灯、滤镜、音频、回放全打回默认关")
         b_rec.clicked.connect(self._gm_keep_recommended)
         row_btn.addWidget(b_rec)
 
@@ -6637,7 +6661,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _gm_refresh_checks(self) -> None:
         """按配置里的真值把整页复选框重画一遍（「只保留推荐项」之后要用）。"""
-        for key in ("ime", "pause", "power", "prio", "nagle", "fps", "filter", "audio"):
+        for key in ("ime", "pause", "power", "prio", "nagle", "fps", "filter", "audio", "replay"):
             chk = getattr(self, "chk_gm_" + key, None)
             if chk is None:
                 continue
@@ -6664,7 +6688,7 @@ class SettingsDialog(QtWidgets.QDialog):
             except Exception:  # noqa: BLE001
                 pass
         try:
-            self.win.toast("已按推荐项：输入法开，其余七项关")
+            self.win.toast("已按推荐项：输入法开，其余八项关")
         except Exception:  # noqa: BLE001
             pass
 
@@ -8224,6 +8248,600 @@ class ShareDialog(QtWidgets.QDialog):
         super().showEvent(ev)
 
 
+def _nudge_off(widget) -> None:
+    """光标要是正压在会被自己连点到的按钮上，先挪开一点。
+
+    连点是在「光标当前位置」点，开始那一刻光标往往还在按钮上 ——
+    不挪开就会把自己点回来，开 / 停来回抽。
+    """
+    try:
+        r = widget.rect().translated(widget.mapToGlobal(QtCore.QPoint(0, 0)))
+        p = QtGui.QCursor.pos()
+        if r.contains(p):
+            QtGui.QCursor.setPos(min(r.right() + 26, 3800), p.y())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _mouse_pixmap(color: str, size: int = 44) -> QtGui.QPixmap:
+    """手画的鼠标：圆角壳 + 中缝 + 滚轮，跟工具格里的图标一个调子。"""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    c = QtGui.QColor(color)
+    w = size * 0.48
+    h = size * 0.62
+    x = (size - w) / 2.0
+    y = (size - h) / 2.0
+    pen = QtGui.QPen(c)
+    pen.setWidthF(max(1.6, size * 0.07))
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QtCore.QRectF(x, y, w, h), w * 0.5, w * 0.5)
+    p.drawLine(
+        QtCore.QPointF(x + w / 2, y + size * 0.04),
+        QtCore.QPointF(x + w / 2, y + h * 0.44),
+    )
+    p.setPen(Qt.NoPen)
+    p.setBrush(c)
+    p.drawRoundedRect(
+        QtCore.QRectF(x + w / 2 - w * 0.13, y + h * 0.14, w * 0.26, h * 0.18),
+        w * 0.13,
+        w * 0.13,
+    )
+    p.end()
+    return pm
+
+
+class ClickTile(QtWidgets.QFrame):
+    """工具页里「鼠标连点」那一格：尺寸、圆角、字色都跟别的工具格一样。
+
+    点一下开独立小窗；右键能直接开 / 停，也能改键位和频率。
+    """
+
+    W = 118
+    H = 124
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.clicker = win.clicker
+        self.setObjectName("ModTile")
+        self.setProperty("glass", bool(_glass_on))
+        self.setProperty("liquid", bool(_liquid_on))
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_menu)
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(8, 10, 8, 9)
+        lay.setSpacing(4)
+
+        self.icon_label = QtWidgets.QLabel()
+        self.icon_label.setFixedSize(48, 48)
+        self.icon_label.setAlignment(Qt.AlignCenter)
+        self.icon_label.setPixmap(_mouse_pixmap(_accent_color(), 44))
+        lay.addWidget(self.icon_label, 0, Qt.AlignHCenter)
+
+        self.name_label = QtWidgets.QLabel("鼠标连点")
+        self.name_label.setAlignment(Qt.AlignCenter)
+        self.name_label.setFixedHeight(18)
+        self.name_label.setStyleSheet("font-size:12px; font-weight:600; color:#e6ebf3;")
+        lay.addWidget(self.name_label)
+
+        lay.addStretch(1)
+
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.status_label)
+
+        self.badge = QtWidgets.QLabel("内置", self)
+        self.badge.setStyleSheet(
+            "color:#20ffe0; background:#10302c; border:1px solid #1c5049;"
+            "border-radius:5px; padding:1px 4px; font-size:9.5px;"
+        )
+        self.badge.adjustSize()
+        self.badge.move(self.W - self.badge.width() - 7, 7)
+
+        self._ac_timer = QTimer(self)
+        self._ac_timer.setInterval(600)
+        self._ac_timer.timeout.connect(self.refresh)
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    def refresh(self) -> None:
+        running = self.clicker.is_running
+        if running:
+            self.status_label.setText("● 连点中 %g/秒" % float(getattr(self.win, "ac_cps", 10)))
+            self.status_label.setStyleSheet("color: #20ffe0; font-size: 10.5px;")
+            self.setToolTip("正在连点：点一下开小窗，右键可以直接停")
+            if not self._ac_timer.isActive():
+                self._ac_timer.start()
+        else:
+            self.status_label.setText("没在点")
+            self.status_label.setStyleSheet("color: #5f6878; font-size: 10.5px;")
+            self.setToolTip("点一下开小窗：选键位、调频率、开始连点")
+            if self._ac_timer.isActive():
+                self._ac_timer.stop()
+
+    def _repolish(self) -> None:
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self.setProperty("hover", "true")
+        self._repolish()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setProperty("hover", "false")
+        self._repolish()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.open_window()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def open_window(self) -> None:
+        try:
+            self.win.open_autoclick()
+        except Exception as exc:  # noqa: BLE001
+            log.exception("连点小窗没打开")
+            try:
+                self.win.toast("连点小窗起不来：%s" % exc, False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_menu(self, pos) -> None:
+        m = QtWidgets.QMenu(self)
+        a_go = m.addAction("停止连点" if self.clicker.is_running else "开始连点")
+        a_go.triggered.connect(self.win.toggle_autoclick)
+
+        m.addSeparator()
+        sub = m.addMenu("按哪个键")
+        for label, key in (("左键", "left"), ("右键", "right"), ("中键", "middle")):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(str(getattr(self.win, "ac_btn_key", "left")) == key)
+            a.triggered.connect(lambda _c=False, k=key: self.win.set_ac_btn(k))
+
+        sub2 = m.addMenu("点多快")
+        for n in (5, 10, 20, 50):
+            a = sub2.addAction(f"{n} 次/秒")
+            a.setCheckable(True)
+            a.setChecked(int(getattr(self.win, "ac_cps", 10)) == n)
+            a.triggered.connect(lambda _c=False, v=n: self.win.set_ac_cps(v))
+
+        m.addSeparator()
+        a_win = m.addAction("打开设置小窗")
+        a_win.triggered.connect(self.open_window)
+        m.exec(self.mapToGlobal(pos))
+
+
+class ClickRow(QtWidgets.QFrame):
+    """列表视图里的一行「鼠标连点」：跟别的工具行同一个壳。"""
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.clicker = win.clicker
+        self.setObjectName("ModCard")
+        self.setProperty("glass", bool(_glass_on))
+        self.setProperty("liquid", bool(_liquid_on))
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 10, 10)
+        lay.setSpacing(10)
+
+        icon = QtWidgets.QLabel()
+        icon.setFixedSize(24, 24)
+        icon.setPixmap(_mouse_pixmap(_accent_color(), 22))
+        lay.addWidget(icon)
+
+        name = QtWidgets.QLabel("鼠标连点")
+        name.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #e6ebf3;")
+        lay.addWidget(name)
+
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setStyleSheet("color:#5f6878; font-size:11px;")
+        lay.addWidget(self.status_label)
+
+        lay.addStretch(1)
+
+        self.go_btn = QtWidgets.QPushButton("开始")
+        self.go_btn.setObjectName("Mini")
+        self.go_btn.setMinimumWidth(64)
+        self.go_btn.clicked.connect(lambda: self.win.toggle_autoclick(self.go_btn))
+        lay.addWidget(self.go_btn)
+
+        cfg_btn = QtWidgets.QPushButton("设置")
+        cfg_btn.setObjectName("Mini")
+        cfg_btn.setToolTip("选键位、调频率，跟工具格上的设置是同一个窗口")
+        cfg_btn.clicked.connect(lambda: self.win.open_autoclick())
+        lay.addWidget(cfg_btn)
+
+        self._ac_timer = QTimer(self)
+        self._ac_timer.setInterval(600)
+        self._ac_timer.timeout.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        running = self.clicker.is_running
+        if running:
+            self.status_label.setText(
+                "● 连点中 %g 次/秒 · 已点 %d 下"
+                % (float(getattr(self.win, "ac_cps", 10)), self.clicker.count)
+            )
+            self.status_label.setStyleSheet("color: #20ffe0; font-size: 11px;")
+            self.go_btn.setText("停止")
+            if not self._ac_timer.isActive():
+                self._ac_timer.start()
+        else:
+            self.status_label.setText("没在点")
+            self.status_label.setStyleSheet("color: #5f6878; font-size: 11px;")
+            self.go_btn.setText("开始")
+            if self._ac_timer.isActive():
+                self._ac_timer.stop()
+
+
+def _macro_pixmap(color: str, size: int = 44) -> QtGui.QPixmap:
+    """手画的「键鼠」：左边键盘，右边鼠标，一眼认出是录键位用的。"""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    c = QtGui.QColor(color)
+    pen = QtGui.QPen(c)
+    pen.setWidthF(max(1.4, size * 0.055))
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    kw = size * 0.56
+    kh = size * 0.38
+    kx = size * 0.10
+    ky = size * 0.34
+    p.drawRoundedRect(QtCore.QRectF(kx, ky, kw, kh), size * 0.08, size * 0.08)
+    p.setPen(Qt.NoPen)
+    p.setBrush(c)
+    for r in (0.18, 0.50):
+        for i in range(3):
+            p.drawRect(
+                QtCore.QRectF(kx + kw * (0.11 + 0.28 * i), ky + kh * r, kw * 0.15, kh * 0.16)
+            )
+    mw = size * 0.23
+    mh = size * 0.33
+    mx = size * 0.74
+    my = size * 0.36
+    pen2 = QtGui.QPen(c)
+    pen2.setWidthF(max(1.4, size * 0.055))
+    p.setPen(pen2)
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QtCore.QRectF(mx, my, mw, mh), mw * 0.5, mw * 0.5)
+    p.drawLine(
+        QtCore.QPointF(mx + mw / 2, my + size * 0.015),
+        QtCore.QPointF(mx + mw / 2, my + mh * 0.40),
+    )
+    p.end()
+    return pm
+
+
+class MacroTile(QtWidgets.QFrame):
+    """工具页里「键鼠宏」那一格：录一段动作再循环放。
+
+    原来藏在「自动化」对话框的按钮里，跟连点器一样挪到工具这边，
+    网格里一格点开就是录 / 放面板。
+    """
+
+    W = 118
+    H = 124
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.setObjectName("ModTile")
+        self.setProperty("glass", bool(_glass_on))
+        self.setProperty("liquid", bool(_liquid_on))
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setToolTip("录一段键鼠动作，再按原样循环放：挂机钓鱼、挥剑、收菜")
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda pos: self._menu(pos))
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(8, 10, 8, 9)
+        lay.setSpacing(4)
+
+        self.icon_label = QtWidgets.QLabel()
+        self.icon_label.setFixedSize(48, 48)
+        self.icon_label.setAlignment(Qt.AlignCenter)
+        self.icon_label.setPixmap(_macro_pixmap(_accent_color(), 44))
+        lay.addWidget(self.icon_label, 0, Qt.AlignHCenter)
+
+        self.name_label = QtWidgets.QLabel("键鼠宏")
+        self.name_label.setAlignment(Qt.AlignCenter)
+        self.name_label.setFixedHeight(18)
+        self.name_label.setStyleSheet("font-size:12px; font-weight:600; color:#e6ebf3;")
+        lay.addWidget(self.name_label)
+
+        lay.addStretch(1)
+
+        self.status_label = QtWidgets.QLabel("点开录制")
+        self.status_label.setAlignment(Qt.AlignCenter)
+        self.status_label.setStyleSheet("color: #8a7bd4; font-size: 10.5px;")
+        lay.addWidget(self.status_label)
+
+        self.badge = QtWidgets.QLabel("内置", self)
+        self.badge.setStyleSheet(
+            "color:#20ffe0; background:#10302c; border:1px solid #1c5049;"
+            "border-radius:5px; padding:1px 4px; font-size:9.5px;"
+        )
+        self.badge.adjustSize()
+        self.badge.move(self.W - self.badge.width() - 7, 7)
+
+    def _repolish(self) -> None:
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self.setProperty("hover", "true")
+        self._repolish()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setProperty("hover", "false")
+        self._repolish()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.open_macro()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def open_macro(self) -> None:
+        try:
+            MacroDialog(self.win).exec()
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.win.toast("宏面板起不来：%s" % exc, False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _menu(self, pos) -> None:
+        m = QtWidgets.QMenu(self)
+        a = m.addAction("打开键鼠宏")
+        a.triggered.connect(self.open_macro)
+        m.exec(self.mapToGlobal(pos))
+
+
+class MacroRow(QtWidgets.QFrame):
+    """列表视图里的一行「键鼠宏」。"""
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.setObjectName("ModCard")
+        self.setProperty("glass", bool(_glass_on))
+        self.setProperty("liquid", bool(_liquid_on))
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 10, 10)
+        lay.setSpacing(10)
+
+        icon = QtWidgets.QLabel()
+        icon.setFixedSize(24, 24)
+        icon.setPixmap(_macro_pixmap(_accent_color(), 22))
+        lay.addWidget(icon)
+
+        name = QtWidgets.QLabel("键鼠宏")
+        name.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #e6ebf3;")
+        lay.addWidget(name)
+
+        tip = QtWidgets.QLabel("录一段键鼠动作，再按原样循环放")
+        tip.setObjectName("Small")
+        lay.addWidget(tip)
+
+        lay.addStretch(1)
+
+        btn = QtWidgets.QPushButton("打开")
+        btn.setObjectName("Mini")
+        btn.setMinimumWidth(64)
+        btn.clicked.connect(self.open_macro)
+        lay.addWidget(btn)
+
+    def open_macro(self) -> None:
+        MacroDialog(self.win).exec()
+
+
+class AutoClickWindow(QtWidgets.QWidget):
+    """鼠标连点的独立小窗：无边框，按住标题或空白处直接拖走。"""
+
+    def __init__(self, win) -> None:
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
+        self.win = win
+        self.clicker = win.clicker
+        self.setObjectName("ClickWin")
+        self.setWindowTitle("鼠标连点")
+        self.setStyleSheet(
+            qss()
+            + "\nQWidget#ClickWin { background: #171b22; border: 1px solid #2a3240; }"
+        )
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setFixedSize(400, 206)
+        self._drag = None
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(16, 10, 12, 12)
+        lay.setSpacing(9)
+
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(9)
+        title = QtWidgets.QLabel("鼠标连点")
+        title.setStyleSheet("font-size:14px; font-weight:700; color:#f0f4fa;")
+        title.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        head.addWidget(title)
+        self.badge = QtWidgets.QLabel()
+        self.badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        head.addWidget(self.badge)
+        head.addStretch(1)
+        self.close_btn = QtWidgets.QPushButton("✕")
+        self.close_btn.setObjectName("Danger")
+        self.close_btn.setFixedSize(26, 23)
+        self.close_btn.setToolTip("关掉（正在连点的话会一起停）")
+        self.close_btn.clicked.connect(self.close)
+        head.addWidget(self.close_btn)
+        lay.addLayout(head)
+
+        line = QtWidgets.QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet("background:#242b36; border:none;")
+        line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(line)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(9)
+        lab1 = QtWidgets.QLabel("按哪个键")
+        lab1.setObjectName("Small")
+        lab1.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        row.addWidget(lab1)
+        self.cmb_btn = QtWidgets.QComboBox()
+        for label, key in (("左键", "left"), ("右键", "right"), ("中键", "middle")):
+            self.cmb_btn.addItem(label, key)
+        self.cmb_btn.setCurrentIndex(
+            {"left": 0, "right": 1, "middle": 2}.get(str(getattr(win, "ac_btn_key", "left")), 0)
+        )
+        self.cmb_btn.currentIndexChanged.connect(self._on_btn)
+        row.addWidget(self.cmb_btn, 1)
+
+        lab2 = QtWidgets.QLabel("点多快")
+        lab2.setObjectName("Small")
+        lab2.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        row.addWidget(lab2)
+        self.cmb_cps = QtWidgets.QComboBox()
+        for n in (5, 10, 20, 50):
+            self.cmb_cps.addItem(f"{n} 次/秒", n)
+        self.cmb_cps.setCurrentIndex({5: 0, 10: 1, 20: 2, 50: 3}.get(int(getattr(win, "ac_cps", 10)), 1))
+        self.cmb_cps.currentIndexChanged.connect(self._on_cps)
+        row.addWidget(self.cmb_cps, 1)
+
+        self.go_btn = QtWidgets.QPushButton("开始连点")
+        self.go_btn.setObjectName("Mini")
+        self.go_btn.setMinimumWidth(96)
+        self.go_btn.clicked.connect(self.toggle)
+        row.addWidget(self.go_btn)
+        lay.addLayout(row)
+
+        tip = QtWidgets.QLabel(
+            "就在鼠标当前的位置点，不动光标。开始后按 Ctrl+Alt+C 也能停；"
+            "关掉这个窗、退出程序、点「全部还原」都会停。"
+        )
+        tip.setObjectName("Hint")
+        tip.setWordWrap(True)
+        tip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(tip)
+        lay.addStretch(1)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self.refresh)
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    def mousePressEvent(self, event) -> None:
+        # 无边框窗没系统标题栏可抓，空白处按下去自己算偏移
+        if event.button() == Qt.LeftButton:
+            self._drag = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag = None
+        super().mouseReleaseEvent(event)
+
+    # ------------------------------------------------------------------
+    def _on_btn(self) -> None:
+        self.win.set_ac_btn(str(self.cmb_btn.currentData() or "left"))
+        self._sync()
+
+    def _on_cps(self) -> None:
+        self.win.set_ac_cps(int(self.cmb_cps.currentData() or 10))
+        self._sync()
+
+    def _sync(self) -> None:
+        try:
+            self.win._refresh_click_tiles()
+        except Exception:  # noqa: BLE001
+            pass
+        self.refresh()
+
+    def toggle(self) -> None:
+        # 光标往往还压在这个按钮上，连点会把它自己点回来 —— 300 毫秒内不许重入
+        _t = time.monotonic()
+        if _t - getattr(self, "_gate", 0.0) < 0.3:
+            return
+        self._gate = _t
+        if self.clicker.is_running:
+            self.clicker.stop()
+            self.win.toast("连点已停")
+        else:
+            ok, msg = self.clicker.start(
+                str(self.cmb_btn.currentData() or "left"),
+                float(self.cmb_cps.currentData() or 10),
+            )
+            self.win.toast(msg[:70], ok)
+            if not ok:
+                self.badge.setText(msg[:42])
+                self.badge.setStyleSheet("color:#ff6b6b; font-size:11px;")
+                return
+            # 光标多半还压在按钮上：挪开一点，别一开始就在点自己
+            _nudge_off(self.go_btn)
+        self._sync()
+
+    def refresh(self) -> None:
+        running = self.clicker.is_running
+        self.go_btn.setText("停止" if running else "开始连点")
+        if running:
+            self.badge.setText(self.clicker.state())
+            self.badge.setStyleSheet("color:#20ffe0; font-size:11px;")
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self.badge.setText("没在点")
+            self.badge.setStyleSheet("color:#7b8494; font-size:11px;")
+            self._timer.stop()
+
+    def closeEvent(self, event) -> None:
+        # 窗一关就别在背后一直点了，省得找不到开关
+        if self.clicker.is_running:
+            self.clicker.stop()
+            try:
+                self.win.toast("连点已停（窗口关了）")
+            except Exception:  # noqa: BLE001
+                pass
+        event.accept()
+
+
 class ToolsCard(QtWidgets.QFrame):
     """主界面上的「工具」卡：着色器缓存清理 + 网络测速。
 
@@ -9729,11 +10347,6 @@ class AutomationDialog(QtWidgets.QDialog):
         b_run.setToolTip("真的跑一遍")
         b_run.clicked.connect(self._run_now)
         row.addWidget(b_run)
-        b_macro = QtWidgets.QPushButton("键鼠宏")
-        b_macro.setObjectName("Ghost")
-        b_macro.setToolTip("录一段键鼠动作再循环放：挂机钓鱼、挥剑练经验、收菜")
-        b_macro.clicked.connect(self._open_macro)
-        row.addWidget(b_macro)
         row.addStretch(1)
         b_close = QtWidgets.QPushButton("关闭")
         b_close.setObjectName("Ghost")
@@ -13744,6 +14357,12 @@ class MainWindow(QtWidgets.QWidget):
             pass
         self.recorder = recorder.ScreenRecorder(self)
         self.replay = replay.ReplayBuffer()
+        # 鼠标连点：线程本体跟着主窗口活，界面格子 / 小窗只是它的显示面
+        self.clicker = autoclick.Clicker()
+        self.ac_btn_key = "left"
+        self.ac_cps = 10.0
+        self.click_win = None
+        self.click_tiles: List[object] = []
         self._replay_worker = None
         self.cards: List[ModCard] = []
         self.tiles: List[ModTile] = []
@@ -14555,6 +15174,9 @@ class MainWindow(QtWidgets.QWidget):
         self.mod_root.setContentsMargins(0, 0, 4, 0)
         self.mod_root.setSpacing(0)
         self.scroll.setWidget(self.mod_host)
+        # 鼠标连点不做成一条横栏：它就是工具网格里的一格（rebuild_mods 里生成），
+        # 点开是独立小窗；连点线程挂在主窗口上，格子重建也不会把状态弄丢
+
         self.mods_lay.addWidget(self.scroll, 1)
 
         # 新框架模组页（只认 .sjmod）。这里出错也只是这一页空着，不影响其它页
@@ -14706,10 +15328,29 @@ class MainWindow(QtWidgets.QWidget):
         row.addWidget(line, 1)
         return w
 
-    def _grid_group(self, mods) -> FlowPage:
+    def _make_click_tile(self):
+        """造「鼠标连点」那一格，登记起来，状态一变能找到它刷新。"""
+        tile = ClickTile(self)
+        self.click_tiles.append(tile)
+        return tile
+
+    def _make_click_row(self):
+        row = ClickRow(self)
+        self.click_tiles.append(row)
+        return row
+
+    def _util_leads(self, rows: bool = False):
+        """「实用」组带头的几格：鼠标连点 + 键鼠宏，都是内置、都不用装。"""
+        if rows:
+            return [self._make_click_row(), MacroRow(self)]
+        return [self._make_click_tile(), MacroTile(self)]
+
+    def _grid_group(self, mods, leads=None) -> FlowPage:
         page = FlowPage()
         flow = FlowLayout(page, margin=0, hspacing=8, vspacing=8)
         page.flow = flow
+        for w in leads or []:
+            flow.addWidget(w)
         for mod in mods:
             tile = ModTile(mod, self.guard, self.cfg, self)
             tile.changed.connect(self._on_mods_changed)
@@ -14732,6 +15373,7 @@ class MainWindow(QtWidgets.QWidget):
                 w.deleteLater()
         self.cards.clear()
         self.tiles.clear()
+        self.click_tiles.clear()
         self._sync_seg()
 
         # 已落地的（本地程序 / 网页 / 内置页面）和没下载的三方工具分开排
@@ -14755,10 +15397,11 @@ class MainWindow(QtWidgets.QWidget):
             else:
                 for key, title, hint in buckets:
                     bucket = [m for m in local if self._mod_group(m) == key]
-                    if not bucket:
+                    leads = self._util_leads() if key == store.GROUP_UTIL else None
+                    if not bucket and not leads:
                         continue
                     self.mod_root.addWidget(self._group_head(title, hint), 0, Qt.AlignTop)
-                    self.mod_root.addWidget(self._grid_group(bucket), 0, Qt.AlignTop)
+                    self.mod_root.addWidget(self._grid_group(bucket, leads), 0, Qt.AlignTop)
                 if remote:
                     self.mod_root.addWidget(
                         self._group_head("三方工具", "没下载 · 点一格去官网"),
@@ -14776,9 +15419,12 @@ class MainWindow(QtWidgets.QWidget):
             else:
                 for key, title, hint in buckets:
                     bucket = [m for m in local if self._mod_group(m) == key]
-                    if not bucket:
+                    leads = self._util_leads(True) if key == store.GROUP_UTIL else None
+                    if not bucket and not leads:
                         continue
                     col.addWidget(self._group_head(title, hint))
+                    for w in leads or []:
+                        col.addWidget(w)
                     for mod in bucket:
                         card = ModCard(mod, self.guard, self.cfg, self)
                         card.changed.connect(self._on_mods_changed)
@@ -15704,7 +16350,7 @@ class MainWindow(QtWidgets.QWidget):
         if confirm:
             head = "会把下面这些退回默认：\n\n"
             body = "· 分辨率 → 原生\n· 反作弊优化还原（并关掉自动守护）\n" \
-                   "· 帧率悬浮窗 → 关\n· 回放缓冲 → 关\n· 每日密码悬浮窗 → 关"
+                   "· 帧率悬浮窗 → 关\n· 回放缓冲 → 关\n· 鼠标连点 → 停\n· 每日密码悬浮窗 → 关"
             if recording:
                 body += "\n· 正在录的屏 → 先保存再停"
             box = QtWidgets.QMessageBox(
@@ -15746,6 +16392,14 @@ class MainWindow(QtWidgets.QWidget):
                 done.append("回放缓冲已关")
         except Exception as exc:  # noqa: BLE001
             failed.append(f"回放：{exc}")
+
+        # 2.5) 鼠标连点：别让它继续替你点
+        try:
+            if getattr(getattr(self, "clicker", None), "is_running", False):
+                self.stop_autoclick(True)
+                done.append("连点器已停")
+        except Exception as exc:  # noqa: BLE001
+            failed.append(f"连点器：{exc}")
 
         # 3) 帧率悬浮窗
         if getattr(self.cfg, "fps_show", False):
@@ -16720,6 +17374,7 @@ class MainWindow(QtWidgets.QWidget):
                         except Exception:  # noqa: BLE001
                             pass
             self._gm_apply_ime(notes)
+            self._gm_apply_replay(notes)
             self._gm_apply_fps(notes)
             self._gm_apply_filter(notes)
             self._gm_apply_audio(notes)
@@ -16768,8 +17423,50 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def _gm_apply_replay(self, notes=None) -> None:
+        """进模式把回放缓冲带起来；失败当场说，不假装开着。"""
+        if not self._gm_flag("replay"):
+            return
+        try:
+            if getattr(self.replay, "is_running", False):
+                return                     # 本来就在跑：不动它，也不记成自己开的
+            root = None
+            if getattr(self.cfg, "replay_dir", ""):
+                root = Path(getattr(self.cfg, "replay_dir"))
+            try:
+                self.replay.configure(int(getattr(self.cfg, "replay_max_gb", 5) or 5), root)
+            except Exception:  # noqa: BLE001
+                pass
+            ok, msg = self.replay.start()
+            if ok:
+                self._gm_replay_auto = True
+                try:
+                    self.replay_btn.setText("回放 ●")
+                except Exception:  # noqa: BLE001
+                    pass
+                if notes is not None:
+                    notes.append("回放缓冲开（最近 12 分钟）")
+            elif notes is not None:
+                notes.append("回放缓冲开不起来：" + str(msg)[:40])
+        except Exception as exc:  # noqa: BLE001
+            if notes is not None:
+                notes.append("回放缓冲开不起来：" + str(exc)[:40])
+
+    def _gm_restore_replay(self) -> None:
+        """只收「进模式时自己开起来」的那份；用户自己开的缓冲不动。"""
+        if not getattr(self, "_gm_replay_auto", False):
+            return
+        self._gm_replay_auto = False
+        try:
+            if getattr(self.replay, "is_running", False):
+                self.replay.stop()
+                self.replay_btn.setText("回放")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _gm_restore(self) -> None:
         """把游戏模式动过的东西一件件放回去。退出程序时也会走一次。"""
+        self._gm_restore_replay()
         self._gm_restore_prio()
         self._gm_restore_nagle()
         self._gm_restore_pause()
@@ -17839,6 +18536,91 @@ class MainWindow(QtWidgets.QWidget):
         cap = int(getattr(self.cfg, "replay_max_gb", 5))
         where = getattr(self.cfg, "replay_dir", "") or "程序目录"
         return f"当前缓冲 {size / 1024 ** 3:.2f} GB / 上限 {cap} GB · 缓存盘 {where}"
+
+    def open_autoclick(self) -> None:
+        """把连点小窗摆出来；已经开着就抬到最前，不重复造第二个。"""
+        w = getattr(self, "click_win", None)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                w.refresh()
+                return
+            except RuntimeError:
+                self.click_win = None
+        self.click_win = AutoClickWindow(self)
+        self.click_win.setWindowIcon(self.windowIcon())
+        self.click_win.show()
+        self.click_win.raise_()
+        self.click_win.activateWindow()
+
+    def toggle_autoclick(self, nudge=None) -> None:
+        """热键 / 托盘 / 行卡上的开关：不弹窗，直接开或停。
+
+        行卡按钮自己会传给 nudge：开起来之后把压在按钮上的光标挪开，
+        不然连点第一下就点在自己的「开始」上。
+        """
+        _t = time.monotonic()
+        if _t - getattr(self, "_ac_gate", 0.0) < 0.3:
+            return
+        self._ac_gate = _t
+        if self.clicker.is_running:
+            self.clicker.stop()
+            self.toast("连点已停")
+        else:
+            ok, msg = self.clicker.start(
+                str(getattr(self, "ac_btn_key", "left")),
+                float(getattr(self, "ac_cps", 10)),
+            )
+            self.toast(msg[:70], ok)
+            if ok and nudge is not None:
+                _nudge_off(nudge)
+        self._refresh_click_tiles()
+
+    def stop_autoclick(self, quiet: bool = True) -> None:
+        """外面喊停（退出 / 全还原）：只收手，不弹提示。"""
+        clicker = getattr(self, "clicker", None)
+        if clicker is None:
+            return
+        if clicker.is_running:
+            clicker.stop()
+            if not quiet:
+                self.toast("连点已停")
+        self._refresh_click_tiles()
+
+    def set_ac_btn(self, key: str) -> None:
+        self.ac_btn_key = str(key or "left")
+        w = getattr(self, "click_win", None)
+        if w is not None:
+            try:
+                idx = {"left": 0, "right": 1, "middle": 2}.get(self.ac_btn_key, 0)
+                if w.cmb_btn.currentIndex() != idx:
+                    w.cmb_btn.blockSignals(True)
+                    w.cmb_btn.setCurrentIndex(idx)
+                    w.cmb_btn.blockSignals(False)
+            except RuntimeError:
+                pass
+
+    def set_ac_cps(self, n: int) -> None:
+        self.ac_cps = float(n)
+        w = getattr(self, "click_win", None)
+        if w is not None:
+            try:
+                idx = {5: 0, 10: 1, 20: 2, 50: 3}.get(int(n), 1)
+                if w.cmb_cps.currentIndex() != idx:
+                    w.cmb_cps.blockSignals(True)
+                    w.cmb_cps.setCurrentIndex(idx)
+                    w.cmb_cps.blockSignals(False)
+            except RuntimeError:
+                pass
+
+    def _refresh_click_tiles(self) -> None:
+        for tile in list(getattr(self, "click_tiles", [])):
+            try:
+                tile.refresh()
+            except RuntimeError:
+                pass
 
     def toggle_replay(self) -> None:
         if self.replay.is_running:
@@ -18928,6 +19710,7 @@ class MainWindow(QtWidgets.QWidget):
             "music_toggle": self.music_toggle,
             "music_next": lambda: self.music_next(True),
             "music_prev": lambda: self.music_prev(True),
+            "autoclick": lambda: self.toggle_autoclick(),
         }
 
     @staticmethod
@@ -19113,6 +19896,8 @@ class MainWindow(QtWidgets.QWidget):
                 self._gm_restore()
             except Exception:  # noqa: BLE001
                 pass
+            # 连点器是后台线程，程序走了它就没法停，退出前先收掉
+            self.stop_autoclick()
             event.accept()
             return
         event.ignore()
@@ -19263,6 +20048,11 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         a_replay.setCheckable(True)
         a_replay.setChecked(bool(getattr(self.win.replay, "is_running", False)))
         a_replay.triggered.connect(lambda _checked: self.win.toggle_replay())
+
+        a_click = m.addAction("鼠标连点 开 / 停")
+        a_click.setCheckable(True)
+        a_click.setChecked(bool(getattr(getattr(self.win, "clicker", None), "is_running", False)))
+        a_click.triggered.connect(lambda _checked: self.win.toggle_autoclick())
 
         a_rec = m.addAction("录屏")
         a_rec.setCheckable(True)
