@@ -146,7 +146,35 @@ def environment() -> str:
     return "\n".join(out)
 
 
-def export_bundle(target: Path | None = None) -> Path:
+def version_text(version: str = "") -> str:
+    """求助包里的「版本.txt」：让人一眼看到是哪个版本、第几次开、什么时候装的。"""
+    import json
+
+    from .store import app_dir
+
+    rows = [f"版本：{version or '未知'}"]
+    cfg = app_dir() / "config.json"
+    try:
+        raw = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001
+        raw = {}
+    if isinstance(raw, dict):
+        rows.append(f"首次运行：{raw.get('first_run_at') or '没记录'}")
+        rows.append(f"上次启动：{raw.get('last_launch_at') or '没记录'}")
+        try:
+            n = int(raw.get("boot_count") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        rows.append(f"启动次数：{n}")
+        rows.append(f"首次运行（是/否）：{'是' if n <= 1 else '否'}")
+    else:
+        rows.append("首次运行：没记录")
+    rows.append("导出时间：" + datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    rows.append("系统：" + platform.platform())
+    return "\n".join(rows) + "\n"
+
+
+def export_bundle(target: Path | None = None, version: str = "") -> Path:
     """把日志 + 配置 + 环境信息打包成一个 zip，方便直接发出来定位问题。"""
     ensure_handler()
     _flush()
@@ -154,6 +182,7 @@ def export_bundle(target: Path | None = None) -> Path:
         target = log_dir() / ("诊断包_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".zip")
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("版本.txt", version_text(version))
         for p in log_files():
             try:
                 z.writestr("logs/" + p.name, p.read_text(encoding="utf-8", errors="replace"))

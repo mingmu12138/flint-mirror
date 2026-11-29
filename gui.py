@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.13.2"
+APP_VERSION = "v1.14.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1637,6 +1637,22 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # ---------------------------------------------------------------------------
 CHANGELOG = [
     (
+        "2026-11-29 · v1.14.0",
+        [
+            "新：游戏模式「音效」勾上之后，下面直接出一条输出设备下拉 —— 本机声卡、耳机、HDMI 逐条列着，"
+            "在这里就能定开模式切到哪台，不用先跑去「音频」页设 A/B。选「不指定」还是按 A/B 那套走；"
+            "旁边「重新扫描」给刚插上耳机的场景留的。存的那台后来拔了，下拉里会留一条「这台设备现在不在了」，开模式不会瞎切",
+            "修：顶栏右侧占宽不再写死 330 —— 灵动岛和音乐胶囊改成先量右侧那排按钮实际占多宽，"
+            "在剩下的可用区里居中，窗口拉宽拉窄都跟得上，1100 / 1366 / 1920 三档实测都不压按钮",
+            "新：求助包的「版本.txt」写成整句话：第一次装什么时候、上次启动、这是第几次开",
+            "新：线上版本一天只查一次，设置页「查线上版本」想手动查就点它；"
+            "功能版本装上后第一次开会弹一次「燧镜又更新啦」，补丁版、第一次装、装的比上次旧都不弹",
+            "新：手机网页多了「开模式」「存回放」两个按钮，走同一个白名单入口，电脑上开模式那一下的总结同步回手机；"
+            "手机页和设置页都写清三处版本（手机页面 / 电脑端 / App），App 落后一档会红字提示",
+            "修：断网回归 —— 网络全哑时情报页 / 音乐页 / 主页来回切 12 轮不白屏、不崩，断网查更新只静默失败",
+        ],
+    ),
+    (
         "2026-11-29 · v1.13.2",
         [
             "修：游戏模式五组开关以前在别的机器上可能悄没声地空转 —— 没管理员、没装那款启动器、屏调不动、音效没选设备、名单里没游戏进程，勾了都看不出为什么。现在开模式那一下的总结会把做不成的项点名说出来，成功的那几项后面跟上前提（比如关 Nagle 要重连网卡才生效）",
@@ -2438,6 +2454,71 @@ QCheckBox { color: @fg-2; font-size: 12px; }
 
     def want_skip(self) -> bool:
         return bool(self.skip_box and self.skip_box.isChecked())
+
+
+class UpdateWelcomeDialog(QtWidgets.QDialog):
+    """功能版本（1.x.0）装上后第一次开：这一版改了哪几条 + 赞赏码。
+
+    补丁版（1.13.0 → 1.13.1）不弹，只在「检查到新版」的那个窗里说一次，
+    免得每次升级都变成启动骚扰。
+    """
+
+    def __init__(self, parent, cur: str, lines: list):
+        super().__init__(parent)
+        self.setWindowTitle(f"欢迎回来 · {APP_NAME}")
+        self.resize(560, 470)
+        self.setStyleSheet(qss())
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 16)
+        lay.setSpacing(10)
+
+        head = QtWidgets.QLabel("燧镜又更新啦")
+        head.setStyleSheet("font-size:20px;font-weight:700;color:#f0f4fa;")
+        lay.addWidget(head)
+
+        sub = QtWidgets.QLabel(cur + "　·　这一版的主要改动")
+        sub.setStyleSheet("font-size:13px;font-weight:600;color:#20ffe0;")
+        lay.addWidget(sub)
+
+        view = QtWidgets.QTextBrowser()
+        view.setObjectName("WelcomeLog")
+        view.setStyleSheet(
+            "QTextBrowser#WelcomeLog{background:#0e131b;border:1px solid #2b3442;"
+            "border-radius:8px;color:#dfe6f0;font-size:12.5px;padding:10px;}"
+        )
+        items = [str(s).strip() for s in (lines or []) if str(s).strip()][:5]
+        if not items:
+            items = ["这一版没写更新说明，想细看就去「设置 → 版本与更新」。"]
+        view.setPlainText("\n\n".join("· " + s for s in items))
+        lay.addWidget(view, 1)
+
+        # ---- 赞赏码：只在这里露一次，纯自愿，不点也不耽误用
+        pix = QtGui.QPixmap(str(_asset_file("reward_qr.png")))
+        if not pix.isNull():
+            rw = QtWidgets.QHBoxLayout()
+            rw.setSpacing(14)
+            qr = QtWidgets.QLabel()
+            qr.setPixmap(pix.scaled(92, 92, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            qr.setFixedSize(94, 94)
+            qr.setAlignment(Qt.AlignCenter)
+            rw.addWidget(qr)
+            txt = QtWidgets.QLabel(
+                "纯自愿赞赏，请作者喝杯奶茶 ☕\n（不给钱也照样全功能，别客气）"
+            )
+            txt.setWordWrap(True)
+            txt.setStyleSheet("color:#9aa4b4;font-size:12px;line-height:1.7;")
+            rw.addWidget(txt, 1)
+            lay.addLayout(rw)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch(1)
+        ok = QtWidgets.QPushButton("知道了")
+        ok.setObjectName("Primary")
+        ok.setMinimumWidth(110)
+        ok.clicked.connect(self.accept)
+        btns.addWidget(ok)
+        lay.addLayout(btns)
 
 
 class _UpdSignals(QtCore.QObject):
@@ -6441,11 +6522,51 @@ class SettingsDialog(QtWidgets.QDialog):
 
         # ---------- 音效
         lay.addWidget(self._group("音效"))
-        self.chk_gm_audio = QtWidgets.QCheckBox("开模式时切到指定的音频输出设备")
+        self.chk_gm_audio = QtWidgets.QCheckBox("开模式时切到下面这台输出设备")
         self.chk_gm_audio.setChecked(self._gm_opt("audio"))
-        self.chk_gm_audio.setToolTip("用「音频」页里设的默认设备；没指定就什么都不做")
-        self.chk_gm_audio.toggled.connect(lambda v: self._set_gm_opt("audio", v))
+        self.chk_gm_audio.setToolTip(
+            "勾上之后，开模式把系统默认音频输出切到下面选的那台；关模式切回原来那台。"
+            "选「不指定」就走「音频」页 A/B 那套"
+        )
+        self.chk_gm_audio.toggled.connect(self._on_gm_audio_toggled)
         lay.addWidget(self.chk_gm_audio)
+
+        row_au = QtWidgets.QHBoxLayout()
+        row_au.setSpacing(8)
+        lb_au = QtWidgets.QLabel("输出设备")
+        lb_au.setFixedWidth(76)
+        row_au.addWidget(lb_au)
+        self.cmb_gm_audio = QtWidgets.QComboBox()
+        self.cmb_gm_audio.setMinimumWidth(300)
+        self.cmb_gm_audio.setToolTip("勾上「切到下面这台」之后才生效；选错就换一台，开模式立刻按新的走")
+        self.cmb_gm_audio.currentIndexChanged.connect(self._save_gm_audio)
+        row_au.addWidget(self.cmb_gm_audio, 1)
+        self.btn_gm_audio_scan = QtWidgets.QPushButton("重新扫描")
+        self.btn_gm_audio_scan.setObjectName("Ghost")
+        self.btn_gm_audio_scan.setToolTip("刚插上耳机、拔了音箱时点一下，把设备列表重读一遍")
+        self.btn_gm_audio_scan.clicked.connect(self._scan_gm_audio)
+        row_au.addWidget(self.btn_gm_audio_scan)
+        lay.addLayout(row_au)
+        self._fill_gm_audio()
+        self.cmb_gm_audio.setVisible(self.chk_gm_audio.isChecked())
+        self.btn_gm_audio_scan.setVisible(self.chk_gm_audio.isChecked())
+
+        # ---------- 底部固定按钮：推荐项 / 试一次
+        row_btn = QtWidgets.QHBoxLayout()
+        row_btn.setSpacing(8)
+        b_rec = QtWidgets.QPushButton("只保留推荐项")
+        b_rec.setObjectName("Ghost")
+        b_rec.setToolTip("输入法开；后台抑制、电源、优先级、Nagle、帧率灯、滤镜、音频全打回默认关")
+        b_rec.clicked.connect(self._gm_keep_recommended)
+        row_btn.addWidget(b_rec)
+
+        b_try = QtWidgets.QPushButton("立即试一次")
+        b_try.setObjectName("Ghost")
+        b_try.setToolTip("不用先进游戏：现在就按勾选的清单做一遍，20 秒后自动逐项放回")
+        b_try.clicked.connect(self._gm_try_once)
+        row_btn.addWidget(b_try)
+        row_btn.addStretch(1)
+        lay.addLayout(row_btn)
 
         note = QtWidgets.QLabel(
             "这些开关只管「开关模式时做什么」，不常驻、不后台偷跑；"
@@ -6455,6 +6576,115 @@ class SettingsDialog(QtWidgets.QDialog):
         note.setObjectName("Small")
         note.setWordWrap(True)
         lay.addWidget(note)
+
+    def _on_gm_audio_toggled(self, on: bool) -> None:
+        """勾上「切到下面这台」才把设备下拉与扫描按钮露出来。"""
+        self._set_gm_opt("audio", bool(on))
+        for w in (getattr(self, "cmb_gm_audio", None), getattr(self, "btn_gm_audio_scan", None)):
+            if w is not None:
+                w.setVisible(bool(on))
+
+    def _fill_gm_audio(self) -> None:
+        """把系统里的输出设备填进下拉；存着的那台现在不在了，也留一条说明。"""
+        box = getattr(self, "cmb_gm_audio", None)
+        if box is None:
+            return
+        box.blockSignals(True)
+        try:
+            box.clear()
+            box.addItem("不指定（跟「音频」页那套走）", "")
+            try:
+                devs = self.win._audio_devices()
+            except Exception:  # noqa: BLE001
+                devs = []
+            for dev_id, dev_name in devs:
+                box.addItem(dev_name, dev_id)
+            cur = (getattr(self.cfg, "gm_audio", "") or "").lower()
+            hit = 0
+            for k in range(box.count()):
+                if cur and (box.itemData(k) or "").lower() == cur:
+                    hit = k
+                    break
+            if cur and hit == 0:
+                box.addItem("（这台设备现在不在了）", getattr(self.cfg, "gm_audio", ""))
+                hit = box.count() - 1
+            box.setCurrentIndex(hit)
+        finally:
+            box.blockSignals(False)
+
+    def _scan_gm_audio(self) -> None:
+        """插上耳机 / 拔了音箱之后，重读一遍设备列表。"""
+        self._fill_gm_audio()
+        box = getattr(self, "cmb_gm_audio", None)
+        n = max(0, box.count() - 1) if box is not None else 0
+        try:
+            self.win.toast(f"输出设备重新读了一遍，现在认到 {n} 台")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_gm_audio(self) -> None:
+        box = getattr(self, "cmb_gm_audio", None)
+        if box is None:
+            return
+        dev = str(box.currentData() or "")
+        if dev == str(getattr(self.cfg, "gm_audio", "") or ""):
+            return
+        self.cfg.gm_audio = dev
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_refresh_checks(self) -> None:
+        """按配置里的真值把整页复选框重画一遍（「只保留推荐项」之后要用）。"""
+        for key in ("ime", "pause", "power", "prio", "nagle", "fps", "filter", "audio"):
+            chk = getattr(self, "chk_gm_" + key, None)
+            if chk is None:
+                continue
+            chk.blockSignals(True)
+            try:
+                chk.setChecked(self._gm_opt(key))
+            finally:
+                chk.blockSignals(False)
+
+    def _gm_keep_recommended(self) -> None:
+        """只保留推荐项：输入法开，其余七项全关（就是出厂那套）。"""
+        self.cfg.gm_opts = dict(self._GM_DEF)
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        self._gm_refresh_checks()
+        for w in (getattr(self, "cmb_gm_audio", None), getattr(self, "btn_gm_audio_scan", None)):
+            if w is not None:
+                w.setVisible(bool(self.chk_gm_audio.isChecked()))
+        if hasattr(self.win, "refresh_gm_opts"):
+            try:
+                self.win.refresh_gm_opts()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.win.toast("已按推荐项：输入法开，其余七项关")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _gm_try_once(self) -> None:
+        """立即试一次：不进游戏也能看到效果 —— 现在开一遍，20 秒后自动放回。"""
+        try:
+            self.win.set_game_mode(True)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.win.toast("试不了：" + str(exc), False)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        try:
+            self.win.toast("正在按勾选的清单做一遍，20 秒后自动放回")
+        except Exception:  # noqa: BLE001
+            pass
+        QtCore.QTimer.singleShot(
+            20000, lambda: self.win.set_game_mode(False)
+        )
 
     def _build_version_page(self, lay) -> None:
         """版本、指纹、检查更新、更新日志、作者 —— 原来「关于」的东西都在这里。"""
@@ -6552,6 +6782,12 @@ class SettingsDialog(QtWidgets.QDialog):
         self.upd_check_btn.clicked.connect(self._check_update)
         row.addWidget(self.upd_check_btn)
 
+        self.upd_net_btn = QtWidgets.QPushButton("查线上版本")
+        self.upd_net_btn.setObjectName("Ghost")
+        self.upd_net_btn.setToolTip("直接问 GitHub 上最新发行版是哪个版本；一天只自动查一次，这里点了就强制查")
+        self.upd_net_btn.clicked.connect(lambda: self.win._online_update_check(True))
+        row.addWidget(self.upd_net_btn)
+
         self.upd_pick_btn = QtWidgets.QPushButton("选择本地安装包")
         self.upd_pick_btn.setObjectName("Ghost")
         self.upd_pick_btn.setToolTip("安装包放在别的地方？自己指一下")
@@ -6617,7 +6853,7 @@ class SettingsDialog(QtWidgets.QDialog):
         stamp = QtCore.QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
         target = desk / f"燧镜诊断_{stamp}.zip"
         try:
-            path = _dg.export_bundle(target)
+            path = _dg.export_bundle(target, APP_VERSION)
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "打包失败", str(exc))
             return
@@ -6635,41 +6871,6 @@ class SettingsDialog(QtWidgets.QDialog):
             subprocess.Popen(["explorer", "/select,", str(path)])
         except Exception:  # noqa: BLE001
             pass
-
-    def _online_update_check(self) -> None:
-        """启动后悄悄查一次 GitHub Release：查到比本机新才弹窗，没网就算了。"""
-        if getattr(self, "_upd_busy", False):
-            return
-        self._upd_busy = True
-        self._upd_sig = _UpdSignals(self)
-        self._upd_sig.done.connect(self._on_upd_checked)
-        try:
-            QtCore.QThreadPool.globalInstance().start(_UpdJob(self._upd_sig))
-        except Exception:  # noqa: BLE001
-            self._upd_busy = False
-
-    def _on_upd_checked(self, state: str, data) -> None:
-        """（后台线程查完）主线程收尾：判断要不要弹。"""
-        self._upd_busy = False
-        if state != "ok" or not isinstance(data, dict):
-            return  # 没网 / 被墙 / Release 还没建：一律静默，不打扰
-        ver = str(data.get("version") or "")
-        if not ver:
-            return
-        from core import updater as _up
-
-        if not _up.is_newer(ver, APP_VERSION):
-            return
-        if ver == str(getattr(self.cfg, "upd_skip", "") or ""):
-            return
-        dlg = UpdateDialog(self, data, APP_VERSION)
-        dlg.exec()
-        if dlg.want_skip():
-            self.cfg.upd_skip = ver
-            try:
-                self.cfg.save()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _apply_license(self) -> None:
         """验一遍激活码，过了就存下并把右上角称号刷出来。"""
@@ -8074,9 +8275,16 @@ class ToolsCard(QtWidgets.QFrame):
         # 手机页面上那两个按钮：截一张 / 开停录屏，都走电脑这边现成的动作
         self.lan.shot_ask.connect(lambda: self.win.shot_remote())
         self.lan.rec_ask.connect(self.win.toggle_record)
+        # v1.14：手机遥控统一入口 —— 游戏模式 / 截图 / 存回放 / 录屏 都走这一条
+        self.lan.action_ask.connect(self.win.on_remote_action)
         self.lan.rec_provider = lambda: bool(
             getattr(getattr(self.win, "recorder", None), "is_recording", False)
         )
+        # 先推一次开关态，手机页一打开就知道游戏模式开着没
+        try:
+            self.win.push_lan_acts()
+        except Exception:  # noqa: BLE001
+            pass
 
         head = QtWidgets.QHBoxLayout()
         title = QtWidgets.QLabel("工具")
@@ -11232,11 +11440,13 @@ class _ModeIsland(QtWidgets.QFrame):
 
     def place(self) -> None:
         ww = self.win.width()
-        x = (ww - self.width()) // 2
-        # 右边还有音频 / 设置 / 皮肤 + 分辨率框 + 窗口按钮，别压上去
-        limit = ww - 330 - self.width()
-        if x > max(12, limit):
-            x = max(12, limit)
+        # 可用区 = 窗口左边到顶栏右侧那排（音频/设置/皮肤 + 分辨率框 + 窗口按钮）之前
+        try:
+            self.win.sync_head_reserve()
+        except Exception:  # noqa: BLE001
+            pass
+        reserve = int(getattr(self.win, "head_reserve", 330) or 330)
+        x = max(12, (ww - reserve - self.width()) // 2)
         y = 6
         btn = getattr(self.win, "set_btn", None)
         if btn is not None and btn.isVisible():
@@ -11691,11 +11901,13 @@ class MiniPlayer(QtWidgets.QFrame):
     # ---------------- 位置 / 刷新 ----------------
     def place(self) -> None:
         ww = self.win.width()
-        x = (ww - self.width()) // 2
-        # 右边那排图标 + 分辨率框 + 窗口按钮大约占 330，别压上去
-        limit = ww - 330 - self.width()
-        if x > max(12, limit):
-            x = max(12, limit)
+        # 可用区 = 窗口左边到顶栏右侧那排图标之前，和音乐岛用同一把尺
+        try:
+            self.win.sync_head_reserve()
+        except Exception:  # noqa: BLE001
+            pass
+        reserve = int(getattr(self.win, "head_reserve", 330) or 330)
+        x = max(12, (ww - reserve - self.width()) // 2)
         if self._open:
             # 原地往下长高：顶端不动，只往下展开，别跳到别处
             self.move(max(12, x), 14)
@@ -13621,6 +13833,11 @@ class MainWindow(QtWidgets.QWidget):
         # v1.13：启动 6 秒后悄悄查一次 GitHub。有新版本才弹窗，没网/被墙静默跳过
         QTimer.singleShot(6000, self._online_update_check)
 
+        # 记下首次运行 / 上次启动 / 第几次开 —— 求助包的「版本.txt」要用
+        self._touch_launch()
+        # 功能版本（1.x.0）升级后首弹一次「燧镜又更新啦」，补丁版不弹
+        QTimer.singleShot(1200, self._maybe_update_welcome)
+
 
         # 接收"双击程序图标"发来的命令
         self.cmd_timer = QTimer(self)
@@ -14393,6 +14610,7 @@ class MainWindow(QtWidgets.QWidget):
         self.stack.addWidget(self.epic_page)
 
         # 顶部灵动岛：有歌在放的时候浮在窗口中间，任何页面都能控
+        self.head_reserve = 330  # 顶栏右侧那排占多宽，sync_head_reserve() 实测后覆盖
         self.island = MiniPlayer(self)
         self.island.hide()
         self.mode_island = _ModeIsland(self)
@@ -14409,6 +14627,23 @@ class MainWindow(QtWidgets.QWidget):
         # 切页时页签高亮跟着走（托盘菜单里切过去也同步）
         self.stack.currentChanged.connect(self._on_stack_page)
         self._sync_tabs()
+
+    def sync_head_reserve(self) -> None:
+        """实测顶栏右侧那排占多宽（音频 / 设置 / 皮肤 + 分辨率框 + 窗口按钮）。
+
+        灵动岛和音乐胶囊拿它当「可用区右边界」：窗口拉宽、字变长、按钮多了都跟得上，
+        不再各写一个 330。
+        """
+        try:
+            ww = self.width()
+            anchor = getattr(self, "set_btn", None)
+            if anchor is not None and anchor.isVisible():
+                left = anchor.mapTo(self, QtCore.QPoint(0, 0)).x()
+                self.head_reserve = max(120, ww - left + 12)
+            else:
+                self.head_reserve = 330
+        except Exception:  # noqa: BLE001
+            self.head_reserve = 330
 
     # ------------------------------------------------------------------
     # 工具区
@@ -15935,10 +16170,73 @@ class MainWindow(QtWidgets.QWidget):
             return False
         return self._gm_powercfg("/setactive", guid)[0]
 
-    def _online_update_check(self) -> None:
-        """启动 6 秒后悄悄查一次 GitHub Release：比本机新才弹窗，没网/被墙就静默。"""
+    def _touch_launch(self) -> None:
+        """记下首次运行、上次启动、第几次开 —— 求助包的「版本.txt」靠这三项说人话。"""
+        now = QtCore.QDateTime.currentDateTime().toString("yyyy-MM-dd HH:mm:ss")
+        if not str(getattr(self.cfg, "first_run_at", "") or "").strip():
+            self.cfg.first_run_at = now
+        self.cfg.last_launch_at = now
+        try:
+            self.cfg.boot_count = int(getattr(self.cfg, "boot_count", 0) or 0) + 1
+        except Exception:  # noqa: BLE001
+            self.cfg.boot_count = 1
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _ver_pair(text: str) -> tuple:
+        """'v1.14.0' → (1, 14, 0)；认不出来就当 (0, 0, 0)。"""
+        nums = []
+        for part in str(text or "").strip().lstrip("vV").split("."):
+            try:
+                nums.append(int(part))
+            except Exception:  # noqa: BLE001
+                nums.append(0)
+        while len(nums) < 3:
+            nums.append(0)
+        return tuple(nums[:3])
+
+    def _remember_version(self) -> None:
+        self.cfg.last_seen_version = APP_VERSION
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _maybe_update_welcome(self) -> None:
+        """功能版本（major.minor 变了）装上后第一次开弹一次；补丁版、首次安装、降级都不弹。"""
+        prev = str(getattr(self.cfg, "last_seen_version", "") or "").strip()
+        if not prev:
+            self._remember_version()  # 第一次装：只记下，不弹
+            return
+        a, b = self._ver_pair(prev), self._ver_pair(APP_VERSION)
+        if a == b or (a[0], a[1]) == (b[0], b[1]) or a > b:
+            self._remember_version()
+            return
+        try:
+            lines = list(CHANGELOG[0][1]) if CHANGELOG else []
+            UpdateWelcomeDialog(self, APP_VERSION, lines).exec()
+        except Exception:  # noqa: BLE001
+            pass
+        self._remember_version()
+
+    def _online_update_check(self, force: bool = False) -> None:
+        """启动后悄悄查一次 GitHub Release：比本机新才弹窗，没网/被墙就静默。
+
+        一天只查一次（last_check 记日期）；设置页「查线上版本」按钮传 force 绕过。
+        """
+        today = QtCore.QDate.currentDate().toString("yyyy-MM-dd")
+        if not force and str(getattr(self.cfg, "last_check", "") or "").strip() == today:
+            return
         if getattr(self, "_upd_busy", False):
             return
+        self.cfg.last_check = today
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
         self._upd_busy = True
         self._upd_sig = _UpdSignals(self)
         self._upd_sig.done.connect(self._on_upd_checked)
@@ -16305,10 +16603,23 @@ class MainWindow(QtWidgets.QWidget):
         if not self._gm_flag("audio"):
             return
         try:
-            want, name, _err = self.audio_switch_target()
+            # 游戏模式页里自己选了一台就优先用它；没选才走「音频」页 A/B 那套
+            pick = str(getattr(self.cfg, "gm_audio", "") or "").strip()
+            if pick:
+                want, name = pick, ""
+                try:
+                    name = audioout.device_name(pick) or ""
+                except Exception:  # noqa: BLE001
+                    name = ""
+                if not name:
+                    if notes is not None:
+                        notes.append("音效：选的那台输出设备现在不在了（插上再来一次）")
+                    return
+            else:
+                want, name, _err = self.audio_switch_target()
             if not want:
                 if notes is not None:
-                    notes.append("音效：还没选输出设备（去音效页选一个）")
+                    notes.append("音效：还没选输出设备（在上面下拉里挑一台，或去「音频」页选）")
                 return
             old = audioout.get_default_render()
             if (old or "").lower() == want.lower():
@@ -16425,6 +16736,7 @@ class MainWindow(QtWidgets.QWidget):
             btn.blockSignals(True)
             btn.setChecked(on)
             btn.blockSignals(False)
+        self.push_lan_acts()  # 手机页那个「游戏模式：开/关」跟着变
 
     def _gm_brand_switch(self, on: bool) -> None:
         """游戏模式开着时左上角换成金属「燧镜」+ GAME MODE 小红牌，关掉就切回来。"""
@@ -17172,6 +17484,52 @@ class MainWindow(QtWidgets.QWidget):
             self._shot_restore = False
         self._after_shot(path)
 
+    # ---------------------------------------------------------------- 手机遥控
+    def _lan_acts(self) -> dict:
+        """丢给手机页的那一小份状态：游戏模式开着没、在录没、最近一张截图。"""
+        rec = False
+        try:
+            rec = bool(getattr(getattr(self, "recorder", None), "is_recording", False))
+        except Exception:  # noqa: BLE001
+            rec = False
+        shot = ""
+        try:
+            shots = getattr(getattr(self, "tools_card", None), "lan", None)
+            if shots is not None and shots.shot_list():
+                shot = str(shots.shot_list()[0].get("time") or "")
+        except Exception:  # noqa: BLE001
+            shot = ""
+        return {"game": bool(getattr(self, "_gm_on", False)), "rec": rec, "shot": shot}
+
+    def push_lan_acts(self) -> None:
+        """状态一变就往手机那边推一份，页面下次轮询立刻看到。"""
+        lan = getattr(getattr(self, "tools_card", None), "lan", None)
+        if lan is None:
+            return
+        try:
+            lan.set_acts(self._lan_acts())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_remote_action(self, cmd: str) -> None:
+        """手机按了遥控按钮：game / shot / replay / record 四条走同一入口。"""
+        cmd = str(cmd or "").strip().lower()
+        try:
+            if cmd == "game":
+                self.set_game_mode(not bool(getattr(self, "_gm_on", False)))
+            elif cmd == "shot":
+                self.shot_remote()
+            elif cmd == "replay":
+                self.save_replay()
+            elif cmd == "record":
+                self.toggle_record()
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.toast("手机遥控没做成：" + str(exc)[:60], False)
+            except Exception:  # noqa: BLE001
+                pass
+        self.push_lan_acts()
+
     def shot_remote(self, label: str = "手机截屏") -> None:
         """手机那边按了「让电脑截一张」：抓前台那个窗口，抓不到再整屏。
 
@@ -17305,6 +17663,7 @@ class MainWindow(QtWidgets.QWidget):
                     self.tray.showMessage(APP_NAME, "开始录屏")
             else:
                 self.toast(msg[:60], False)
+        self.push_lan_acts()  # 手机页那个「开始/停止录屏」按钮跟着对齐
 
     # ------------------------------------------------------------ 回放
     def set_replay_max_gb(self, gb) -> None:
@@ -17598,6 +17957,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self.sync_head_reserve()
         island = getattr(self, "island", None)
         if island is not None:
             island.place()

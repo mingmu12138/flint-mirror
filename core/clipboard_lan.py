@@ -388,8 +388,13 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
         <button id="shotnow" class="mini2">让电脑截一张</button>
         <button id="recbtn" class="mini2 ghost">开始录屏</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button id="gmbtn" class="mini2 ghost">游戏模式：关</button>
+        <button id="replaybtn" class="mini2 ghost">存回放</button>
+      </div>
       <div id="shots" class="shots"><div class="empty">电脑上还没截图</div></div>
-      <div class="foot">往电脑上截完图，这里就有；点开看大图，再点「保存到手机」才进相册，不会偷偷存。</div>
+      <div class="foot">往电脑上截完图，这里就有；点开看大图，再点「保存到手机」才进相册，不会偷偷存。
+        「存回放」是把电脑上的回放缓冲落成文件，跟电脑上那个快捷键是一回事。</div>
     </div>
     <div class="card">
       <div class="lab"><span>电脑上的文件</span><span class="hint" id="fl"></span></div>
@@ -456,6 +461,10 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
         数据每秒从电脑上那个采集器取一次；CPU 温度没做，Windows 读不到准数，给假数字不如不给。<br>
         手机和电脑必须连在同一个 WiFi 下，换了网络要重新扫码。
       </div>
+    </div>
+    <div class="card">
+      <div class="lab"><span>版本</span><span class="hint">页面跟电脑端是同一个</span></div>
+      <div class="foot" style="margin-top:0" id="verline">还没跟电脑对上话，版本号一会儿再显示。</div>
     </div>
   </div>
 </div>
@@ -831,14 +840,32 @@ $("svx").onclick = closeShot;
 $("shotview").onclick = function(e){ if(e.target === this) closeShot(); };
 document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeShot(); });
 
-/* ---------- 遥控：让电脑截一张 / 开停录屏 ---------- */
-async function post(path){
+/* ---------- 遥控：让电脑截一张 / 开停录屏 / 游戏模式 / 存回放 ---------- */
+async function post(path, data){
   try{
-    var r = await fetch(path + "?t=" + T, {method: "POST", cache: "no-store"});
+    var opt = {method: "POST", cache: "no-store"};
+    if(data !== undefined){
+      opt.headers = {"Content-Type": "application/json"};
+      opt.body = JSON.stringify(data);
+    }
+    var r = await fetch(path + "?t=" + T, opt);
     return await r.json();
   }catch(e){ return null; }
 }
 var recOn = false;
+var actsNow = {};
+function paintActs(){
+  var g = $("gmbtn");
+  if(!g) return;
+  var on = !!actsNow.game;
+  g.textContent = on ? "游戏模式：开" : "游戏模式：关";
+  g.style.borderColor = on ? "var(--accent)" : "";
+}
+function applyActs(a){
+  if(!a || typeof a !== "object") return;
+  actsNow = a;
+  paintActs();
+}
 function paintRec(){
   var b = $("recbtn");
   if(!b) return;
@@ -846,11 +873,13 @@ function paintRec(){
   b.style.borderColor = recOn ? "var(--accent)" : "";
 }
 async function recState(){
+  var j = null;
   try{
     var r = await fetch("/api/rec_state?t=" + T, {cache: "no-store"});
-    var j = await r.json();
+    j = await r.json();
     recOn = !!(j && j.rec);
   }catch(e){}
+  applyActs(j && j.acts);
   paintRec();
 }
 async function shotTopId(){
@@ -891,6 +920,28 @@ $("recbtn").onclick = async function(){
 };
 recState();
 setInterval(function(){ if(curPage === 2) recState(); }, 8000);
+
+/* 游戏模式：开/关一键切，按钮上的字跟电脑端状态走 */
+$("gmbtn").onclick = async function(){
+  var b = this;
+  b.disabled = true;
+  var j = await post("/api/action", {cmd: "game"});
+  b.disabled = false;
+  if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
+  applyActs(j.acts);
+  say(actsNow.game ? "游戏模式开了，照你勾的清单做的" : "游戏模式关了，动过的东西都放回去了", "var(--accent)");
+  setTimeout(recState, 1200);
+};
+
+/* 存回放：让电脑把刚才那段缓冲落成文件 */
+$("replaybtn").onclick = async function(){
+  var b = this;
+  b.disabled = true;
+  var j = await post("/api/action", {cmd: "replay"});
+  b.disabled = false;
+  if(!j || !j.ok){ say("电脑那边没接上", "var(--warn)"); return; }
+  say("电脑在存回放了，好了到「电脑上的文件」里翻一下", "var(--accent)");
+};
 
 /* ---------- 文件 ---------- */
 function fileIcon(name){
@@ -1177,14 +1228,42 @@ if(Q.get("pg")) gotoPage(+Q.get("pg"));
   }
 
   // 顶部那一行小字：页面版本等于电脑端版本；App 壳要是报了版本，就一起显示出来
+  function verNums(v) {
+    var out = [];
+    String(v || "").replace(/^v/i, "").split(".").forEach(function (p) {
+      var n = parseInt(p, 10);
+      out.push(isNaN(n) ? 0 : n);
+    });
+    while (out.length < 3) out.push(0);
+    return out.slice(0, 3);
+  }
+
   function fillVer(j) {
-    var el = document.getElementById("appver");
-    if (!el || !j || !j.version) return;
+    if (!j || !j.version) return;
     var shell = (window.FlintNative && window.FlintNative.appVersion)
       ? String(window.FlintNative.appVersion) : "";
-    el.textContent = shell
-      ? "App " + shell + " · 页面 " + j.version
-      : "页面 " + j.version + "（跟电脑端同版本）";
+    var page = String(j.version).replace(/^v/i, "");
+    var el = document.getElementById("appver");
+    if (el) {
+      el.textContent = shell
+        ? "App " + shell + " · 页面 " + page
+        : "页面 " + page + "（跟电脑端同版本）";
+    }
+    // 设置页那一行：页面 / 电脑端 / App 三个版本摆在一起，App 偏旧就用红字提醒
+    var line = document.getElementById("verline");
+    if (!line) return;
+    var html = "手机页面 v" + page + "　·　电脑端 v" + page;
+    if (shell) {
+      var a = verNums(shell), b = verNums(page);
+      var older = (b[0] - a[0] > 0) || (b[0] === a[0] && (b[1] - a[1] >= 1));
+      html += "　·　App v" + shell.replace(/^v/i, "");
+      if (older) {
+        html += '<br><span style="color:#ff7b7b">手机 App 比电脑端旧了一档，建议更新</span>';
+      }
+    } else {
+      html += "　·　用浏览器打开的（网页版）";
+    }
+    line.innerHTML = html;
   }
 
   async function ping() {
@@ -1362,6 +1441,7 @@ class LanBridge(QtCore.QObject):
     music_ask = QtCore.Signal(str)          # 手机要控电脑上的播放器
     shot_ask = QtCore.Signal()              # 手机按了「截一张」
     rec_ask = QtCore.Signal()               # 手机按了「开始 / 停止录屏」
+    action_ask = QtCore.Signal(str)         # 手机按了统一路由里的某个动作（game/shot/replay/record）
     link = QtCore.Signal(bool, str)         # 手机连上 / 断开，后面跟一句"哪台机器"
 
     LINK_IDLE = 8.0                          # 手机每 2.5 秒 ping 一次，8 秒没动静就算断了
@@ -1397,6 +1477,18 @@ class LanBridge(QtCore.QObject):
         self._shots: list[dict] = []  # 最近 5 张电脑截图，手机端看缩略图 / 存原图
         self._shot_seq = 0
         self.rec_provider = None      # 无参，返回 True 表示电脑正在录屏
+        self._acts: dict = {}         # 开关态快照（游戏模式 / 录屏 / 最近截图），主窗口推
+
+    # ---------------------------------------------------------------- 遥控状态
+    @property
+    def acts(self) -> dict:
+        """手机页要的开关态：游戏模式开着没、正在录没、最近一张截图的时间。"""
+        return dict(self._acts or {})
+
+    def set_acts(self, data: dict) -> None:
+        """主窗口状态一变就推一份过来，手机端下次轮询立刻看到。"""
+        if isinstance(data, dict):
+            self._acts = dict(data)
 
     # ---------------------------------------------------------------- 状态
     @property
@@ -1925,6 +2017,7 @@ def _make_handler(bridge: LanBridge):
                         "sys": bridge.sys(),
                         "music": bridge.music(),
                         "clip": bridge.clip_enabled(),
+                        "acts": bridge.acts,
                     },
                     ensure_ascii=False,
                 )
@@ -1966,7 +2059,8 @@ def _make_handler(bridge: LanBridge):
                     rec = bool(fn()) if callable(fn) else False
                 except Exception:  # noqa: BLE001
                     rec = False
-                body = json.dumps({"ok": True, "rec": rec}, ensure_ascii=False)
+                body = json.dumps({"ok": True, "rec": rec, "acts": bridge.acts},
+                                  ensure_ascii=False)
                 self._send(200, body.encode("utf-8"), "application/json")
                 return
             if path == "/api/shots":
@@ -2001,6 +2095,28 @@ def _make_handler(bridge: LanBridge):
                     self.rfile.read(length)
                 bridge.shot_ask.emit()
                 self._send(200, b'{"ok":true}', "application/json")
+                return
+
+            if path == "/api/action":
+                # 手机遥控的统一入口：{"cmd": "game"|"shot"|"replay"|"record"}
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    data = json.loads(raw.decode("utf-8", "replace") or "{}")
+                except Exception:  # noqa: BLE001
+                    data = {}
+                cmd = str((data or {}).get("cmd") or "").strip().lower()
+                if cmd not in ("game", "shot", "replay", "record"):
+                    self._send(
+                        400,
+                        b'{"ok":false,"why":"cmd"}',
+                        "application/json",
+                    )
+                    return
+                bridge.action_ask.emit(cmd)
+                body = json.dumps(
+                    {"ok": True, "cmd": cmd, "acts": bridge.acts}, ensure_ascii=False
+                )
+                self._send(200, body.encode("utf-8"), "application/json")
                 return
 
             if path == "/api/rec":

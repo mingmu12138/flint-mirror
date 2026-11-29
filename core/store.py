@@ -652,8 +652,18 @@ class Config:
         self.gm_ime_key: str = "Enter"
         # gm_procs：哪些进程算「游戏」（输入法接管只在这几个窗口里生效）；空 = 自动认全屏
         self.gm_procs: str = ""
+        # gm_audio：游戏模式要切到哪个输出设备（设备 id）；空 = 沿用「音频」页 A/B 那套
+        self.gm_audio: str = ""
         # upd_skip：点了「这个版本别再提醒」的版本号，空 = 不跳过
         self.upd_skip: str = ""
+        # last_check：最近一次查更新是哪天（YYYY-MM-DD）；同一天内不再查
+        self.last_check: str = ""
+        # last_seen_version：上次启动见过的版本；只有 major.minor 变了才弹「又更新啦」
+        self.last_seen_version: str = ""
+        # 求助包「版本.txt」用的三项：首次运行时间 / 上次启动时间 / 这是第几次开
+        self.first_run_at: str = ""
+        self.last_launch_at: str = ""
+        self.boot_count: int = 0
         # guide_done：3 步新手引导走完没有
         self.guide_done: bool = False
         # badge：群友/内测的专属称号，空 = 不显示
@@ -782,7 +792,16 @@ class Config:
         self.gm_opts = dict(gopts) if isinstance(gopts, dict) else {}
         self.gm_ime_key = str(raw.get("gm_ime_key", "Enter") or "Enter").strip()[:8] or "Enter"
         self.gm_procs = str(raw.get("gm_procs", "") or "").strip()[:200]
+        self.gm_audio = str(raw.get("gm_audio", "") or "").strip()[:400]
         self.upd_skip = str(raw.get("upd_skip", "") or "").strip()[:24]
+        self.last_check = str(raw.get("last_check", "") or "").strip()[:10]
+        self.last_seen_version = str(raw.get("last_seen_version", "") or "").strip()[:24]
+        self.first_run_at = str(raw.get("first_run_at", "") or "").strip()[:24]
+        self.last_launch_at = str(raw.get("last_launch_at", "") or "").strip()[:24]
+        try:
+            self.boot_count = int(raw.get("boot_count", 0) or 0)
+        except (TypeError, ValueError):
+            self.boot_count = 0
         self.guide_done = bool(raw.get("guide_done", False))
         self.badge = str(raw.get("badge", "") or "").strip()[:16]
         self.license = str(raw.get("license", "") or "").strip()[:24]
@@ -1096,7 +1115,13 @@ class Config:
             "gm_opts": dict(getattr(self, "gm_opts", {}) or {}),
             "gm_ime_key": getattr(self, "gm_ime_key", "Enter"),
             "gm_procs": getattr(self, "gm_procs", ""),
+            "gm_audio": getattr(self, "gm_audio", ""),
             "upd_skip": getattr(self, "upd_skip", ""),
+            "last_check": getattr(self, "last_check", ""),
+            "last_seen_version": getattr(self, "last_seen_version", ""),
+            "first_run_at": getattr(self, "first_run_at", ""),
+            "last_launch_at": getattr(self, "last_launch_at", ""),
+            "boot_count": int(getattr(self, "boot_count", 0) or 0),
             "guide_done": bool(getattr(self, "guide_done", False)),
             "badge": getattr(self, "badge", ""),
             "license": getattr(self, "license", ""),
