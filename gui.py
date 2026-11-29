@@ -4177,6 +4177,22 @@ def _fg1_color() -> str:
         return "#c9cfda"
 
 
+def _search_icon(color: str = "#8b95a5") -> QtGui.QIcon:
+    """放大镜：圆环 + 斜手柄，跟齿轮一样手画，不吃字体。"""
+    pm = QtGui.QPixmap(36, 36)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen = QtGui.QPen(QtGui.QColor(color))
+    pen.setWidthF(2.6)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QtCore.QPointF(15.0, 15.0), 8.4, 8.4)
+    p.drawLine(QtCore.QPointF(21.2, 21.2), QtCore.QPointF(28.2, 28.2))
+    p.end()
+    return QtGui.QIcon(pm)
+
+
 def _gear_icon(color: str = "#8b95a5") -> QtGui.QIcon:
     """设置那个小齿轮：和小衣服一样手画，不依赖字体。"""
     pm = QtGui.QPixmap(36, 36)
@@ -6072,6 +6088,14 @@ class SettingsDialog(QtWidgets.QDialog):
         b_log.setObjectName("Ghost")
         b_log.clicked.connect(lambda: ChangeLogDialog(self).exec())
         row2.addWidget(b_log)
+        b_bundle = QtWidgets.QPushButton("一键打包日志")
+        b_bundle.setObjectName("Ghost")
+        b_bundle.setToolTip(
+            "出问题时点这里：把日志、配置、电脑硬件信息打成一个 zip 放到桌面，"
+            "把这一个文件发给作者就行，不用再截图"
+        )
+        b_bundle.clicked.connect(self._bundle_logs)
+        row2.addWidget(b_bundle)
         if self.fp_text:
             b_copy = QtWidgets.QPushButton("复制指纹")
             b_copy.setObjectName("Ghost")
@@ -6119,6 +6143,38 @@ class SettingsDialog(QtWidgets.QDialog):
             self.reward_qr.hide()
 
 
+
+    def _bundle_logs(self) -> None:
+        """一键求助包：日志 + 配置 + 环境信息打成一个 zip，直接落桌面。
+
+        原来这功能藏在日志窗口里，用户得先找到日志、再找导出 —— 小白根本走不到。
+        """
+        from core import diag as _dg
+
+        desk = Path(os.path.expanduser("~")) / "Desktop"
+        if not desk.is_dir():
+            desk = Path(os.path.expanduser("~"))
+        stamp = QtCore.QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
+        target = desk / f"燧镜诊断_{stamp}.zip"
+        try:
+            path = _dg.export_bundle(target)
+        except Exception as exc:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "打包失败", str(exc))
+            return
+        kb = 0
+        try:
+            kb = int(path.stat().st_size // 1024)
+        except Exception:  # noqa: BLE001
+            pass
+        QtWidgets.QMessageBox.information(
+            self,
+            "已打包到桌面",
+            f"{path.name}\n约 {kb} KB\n\n出问题把这一个文件发给作者就行，不用再截图。",
+        )
+        try:
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        except Exception:  # noqa: BLE001
+            pass
 
     def _check_update(self) -> None:
         from core import updater as up
@@ -6643,7 +6699,8 @@ class ScrcpyDialog(QtWidgets.QDialog):
         steps = QtWidgets.QLabel(
             "1. 设置 → 关于手机 → 连点「版本号」7 次，提示「已进入开发者模式」\n"
             "2. 设置 → 系统 / 更多设置 → 开发者选项 → 打开「USB 调试」\n"
-            "3. 插数据线（得是能传文件的那种），手机弹「是否允许 USB 调试」→ 勾「一直允许」→ 确定\n"
+            "3. 插数据线，手机弹「是否允许 USB 调试」→ 勾「一直允许」→ 确定\n"
+            "   插上一点反应都没有？先换一根线 —— 很多手机附送的线只能充电、不能传数据\n"
             "4. 小米 / 红米：开发者选项里的「USB 调试（安全设置）」也打开，否则鼠标点了没反应"
         )
         steps.setObjectName("Small")
@@ -13114,6 +13171,24 @@ class MainWindow(QtWidgets.QWidget):
         head.addLayout(titles)
         head.addStretch(1)
 
+        # 搜索：顶栏只占一个 30×30 的图标，真正的搜索条是浮层（不参与布局，
+        # 所以灵动岛和音乐胶囊的位置一点都不用动）
+        self.search_btn = QtWidgets.QPushButton()
+        self.search_btn.setObjectName("Skin")
+        self.search_btn.setFixedSize(30, 30)
+        self.search_btn.setIcon(_search_icon())
+        self.search_btn.setIconSize(QtCore.QSize(19, 19))
+        self.search_btn.setCursor(Qt.PointingHandCursor)
+        self.search_btn.setToolTip("搜功能（Ctrl+K）：截图 / 录屏 / 投屏 / 游戏模式…")
+        self.search_btn.clicked.connect(self._open_search)
+        head.addWidget(self.search_btn)
+        try:
+            QtGui.QShortcut(
+                QtCore.QKeySequence("Ctrl+K"), self, activated=self._open_search
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
         self.audio_btn = QtWidgets.QPushButton()
         self.audio_btn.setObjectName("Skin")
         self.audio_btn.setFixedSize(30, 30)
@@ -17130,6 +17205,191 @@ class MainWindow(QtWidgets.QWidget):
             self.audio_tray.rebuild()
         label = "A" if key == "audio_a" else "B"
         self.toast(f"设备 {label}：" + (self.audio_slot_name(key) or "已清空"))
+
+    # ---------------------------------------------------------------- 全局搜索
+    def _search_items(self):
+        """搜索库：标题 + 额外关键词 + 要干的事。
+
+        统一走 getattr，方法在老版本或模组改过之后不存在也不会崩。
+        """
+        out = []
+
+        def add(title, keys, name):
+            fn = getattr(self, name, None)
+            if callable(fn):
+                out.append((title, keys, fn))
+
+        add("截图（全屏）", "截图 screenshot 全屏 capture", "shot_full")
+        add("截图（框选区域）", "截图 region 区域 框选", "shot_region")
+        add("开始 / 停止录屏", "录屏 录制 record", "toggle_record")
+        add("保存刚才的回放", "保存 回放 replay save", "save_replay")
+        add("回放刚才那段", "回放 replay 播放", "toggle_replay")
+        out.append(
+            ("游戏模式 开 / 关", "游戏模式 game mode gm", self._search_toggle_gm)
+        )
+        add("还原原生分辨率", "分辨率 还原 native 回原生", "restore_native")
+        add("卡死了：一键还原", "卡死 还原 panic 救命 全部还原", "panic_restore")
+        add("投屏手机", "投屏 scrcpy 手机 镜像", "open_scrcpy_dialog")
+        add("换主题 / 外观", "主题 外观 skin 配色 颜色", "open_skin_panel")
+        add("设置（自启 / 热键 / 关闭行为）", "设置 settings 选项 自启", "show_settings")
+        add("打开我的世界", "我的世界 mc minecraft 方块 替换方块 指令", "open_mc")
+        out.append(
+            ("清理缓存 / 存储", "清缓存 清理 缓存 垃圾 空间 存储", self._search_clean_cache)
+        )
+        add("切换音频输出", "音频 输出 耳机 音箱 声卡", "toggle_audio_output")
+        add("收起 / 展开壁纸", "壁纸 收藏 背景 art", "refresh_art")
+        return out
+
+    def _search_toggle_gm(self) -> None:
+        self.set_game_mode(not bool(getattr(self, "_gm_on", False)))
+
+    def _search_clean_cache(self) -> None:
+        """搜「清缓存」：跳到工具页，真正的删除留给你在卡片上确认 —— 搜索不静默删东西。"""
+        try:
+            self.stack.setCurrentWidget(self.tools_page)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.toast("缓存清理在「工具」页，找「清理缓存」那张卡")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _build_search_pop(self):
+        """搜索浮层。用 Popup 标记：点外面、按 Esc 都自己消失，不占任何布局位置。"""
+        pop = QtWidgets.QFrame(self, Qt.Popup)
+        pop.setObjectName("SearchPop")
+        pop.setStyleSheet(
+            "QFrame#SearchPop{background:#141922;border:1px solid #2b3442;border-radius:12px;}"
+            "QLineEdit#SearchEdit{background:#0e131b;border:1px solid #2b3442;border-radius:8px;"
+            "padding:7px 10px;color:#e8eef8;font-size:13.5px;selection-background-color:#1f6f66;}"
+            "QListWidget#SearchList{background:transparent;border:none;outline:none;color:#dfe6f1;"
+            "font-size:13px;}"
+            "QListWidget#SearchList::item{padding:6px 9px;border-radius:6px;}"
+            "QListWidget#SearchList::item:selected{background:#1f6f66;color:#ffffff;}"
+        )
+        box = QtWidgets.QVBoxLayout(pop)
+        box.setContentsMargins(10, 10, 10, 8)
+        box.setSpacing(8)
+
+        pop.edit = QtWidgets.QLineEdit()
+        pop.edit.setObjectName("SearchEdit")
+        pop.edit.setPlaceholderText("搜功能：截图 / 清缓存 / 投屏 / 游戏模式…")
+        pop.edit.setClearButtonEnabled(True)
+        box.addWidget(pop.edit)
+
+        pop.list = QtWidgets.QListWidget()
+        pop.list.setObjectName("SearchList")
+        pop.list.setMinimumHeight(34)
+        pop.list.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        pop.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        box.addWidget(pop.list)
+
+        tip = QtWidgets.QLabel("↑↓ 选　回车执行　Esc 关")
+        tip.setStyleSheet("color:#68758a;font-size:11px;")
+        box.addWidget(tip)
+        pop.tip = tip
+
+        pop.edit.textChanged.connect(self._search_fill)
+        pop.edit.returnPressed.connect(lambda: self._search_run())
+        pop.list.itemClicked.connect(lambda it: self._search_run(item=it))
+        pop.list.itemActivated.connect(lambda it: self._search_run(item=it))
+        self.search_pop = pop
+        return pop
+
+    def _open_search(self) -> None:
+        """放大镜 / Ctrl+K：弹出搜索条，位置按窗口算，不挤顶栏。"""
+        pop = getattr(self, "search_pop", None)
+        if pop is None:
+            pop = self._build_search_pop()
+        if pop.isVisible():
+            pop.hide()
+            return
+        w = int(min(560, max(320, self.width() - 80)))
+        try:
+            gx, gy = self.mapToGlobal(QtCore.QPoint(0, 0)).x(), self.mapToGlobal(
+                QtCore.QPoint(0, 0)
+            ).y()
+            head_bottom = self.search_btn.mapTo(
+                self, QtCore.QPoint(0, self.search_btn.height())
+            ).y()
+        except Exception:  # noqa: BLE001
+            gx, gy, head_bottom = 0, 0, 62
+        pop.setFixedWidth(w)
+        pop.move(gx + (self.width() - w) // 2, gy + head_bottom + 6)
+        self._search_fill("")
+        pop.show()
+        pop.raise_()
+        pop.edit.setFocus(Qt.OtherFocusReason)
+        pop.edit.selectAll()
+
+    def _search_fill(self, text: str = "") -> None:
+        pop = getattr(self, "search_pop", None)
+        if pop is None:
+            return
+        q = (text or "").strip().lower()
+        pop.list.clear()
+        try:
+            items = self._search_items()
+        except Exception:  # noqa: BLE001
+            items = []
+        hits = 0
+        for title, keys, fn in items:
+            blob = (title + " " + keys).lower()
+            if q and q not in blob:
+                continue
+            hits += 1
+            if hits > 5:
+                continue
+            it = QtWidgets.QListWidgetItem(title)
+            it.setData(Qt.UserRole, fn)
+            pop.list.addItem(it)
+        if pop.list.count():
+            pop.list.setCurrentRow(0)
+        try:
+            pop.tip.setText(
+                f"↑↓ 选　回车执行　Esc 关（{hits} 条命中，写细点能少一点）" if hits > 5
+                else "↑↓ 选　回车执行　Esc 关"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        self._search_fit()
+
+    def _search_fit(self) -> None:
+        """列表高度跟着条数走，最多露 5 行 —— 行高按 40 给足，宁留白不裁行。"""
+        pop = getattr(self, "search_pop", None)
+        if pop is None:
+            return
+        n = min(5, pop.list.count()) or 1
+        pop.list.setFixedHeight(n * 34 + 8)
+        pop.adjustSize()
+
+    def _search_run(self, item=None) -> None:
+        """回车 / 点条目：先把浮层收掉再执行，避免动作弹窗被盖住。"""
+        pop = getattr(self, "search_pop", None)
+        if pop is None:
+            return
+        fn = None
+        if item is not None:
+            fn = item.data(Qt.UserRole)
+        else:
+            cur = pop.list.currentItem()
+            if cur is None and pop.list.count():
+                cur = pop.list.item(0)
+            if cur is not None:
+                fn = cur.data(Qt.UserRole)
+        if not callable(fn):
+            return
+        try:
+            pop.hide()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.toast("这一步没走通：" + str(exc)[:60])
+            except Exception:  # noqa: BLE001
+                pass
 
     def _refresh_audio_btn(self) -> None:
         btn = getattr(self, "audio_btn", None)
