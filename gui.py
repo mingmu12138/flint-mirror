@@ -30,7 +30,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from core import (ace, artwork, audioout, automation, cacheclean, crosshair, capture, epicfree, music,
                     musicapi, qqmusic, kugou, kuwo,
                     daily_hud, df_intel, display, fps,
-                    clipboard_lan, fps_hud, ipc, netspeed, power, recorder, replay, scaling, spec,
+                    clipboard_lan, fps_hud, ipc, ime, netspeed, power, recorder, replay, scaling, spec,
                     startup, steamaccount, steamlib, steamnames, storage, store, sysmon, theme,
                     traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
                     mcwin, macro, hwreport)
@@ -2282,6 +2282,139 @@ class ChangeLogDialog(QtWidgets.QDialog):
         lay.addLayout(btns)
 
 
+class UpdateDialog(QtWidgets.QDialog):
+    """启动时查到新版本就弹这个：把更新日志摆出来，点一下自己去 Release 页下。
+
+    刻意不自动下载、不自动安装 —— 装什么、什么时候装，用户自己说了算。
+    """
+
+    def __init__(self, parent, info: dict, cur: str):
+        super().__init__(parent)
+        self.info = info
+        ver = str(info.get("version") or info.get("tag") or "")
+        url = str(info.get("url") or "")
+        self.setWindowTitle(f"{APP_NAME} 有新版本")
+        self.resize(620, 560)
+        # 只给这一个窗口补样式，不动全局 QSS_TEMPLATE（那里加 QDialog 会牵动所有对话框）
+        self.setStyleSheet(
+            qss()
+            + theme.render(
+                """
+QDialog { background: @bg-page; }
+QTextBrowser#UpdLog {
+    background: @bg-sunken; border: 1px solid @line-1; border-radius: @radius-md;
+    color: @fg-1; font-size: 12.5px; padding: 10px;
+}
+QCheckBox { color: @fg-2; font-size: 12px; }
+"""
+            )
+        )
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 16)
+        lay.setSpacing(10)
+
+        head = QtWidgets.QLabel("燧镜又更新啦")
+        head.setStyleSheet("font-size:20px;font-weight:700;color:#f0f4fa;")
+        lay.addWidget(head)
+
+        line = QtWidgets.QLabel(
+            f"{cur}  →  {ver}" + (f"　·　{info['published']} 发布" if info.get("published") else "")
+        )
+        line.setStyleSheet("font-size:13px;font-weight:600;color:#20ffe0;")
+        lay.addWidget(line)
+
+        note = QtWidgets.QLabel(
+            "下面是这一版的更新日志。点「立即更新」会打开 GitHub 上的下载页 —— "
+            "下载、覆盖安装都由你来，燧镜自己不下载、不自作主张装东西。"
+        )
+        note.setObjectName("Small")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        view = QtWidgets.QTextBrowser()
+        view.setObjectName("UpdLog")
+        view.setOpenExternalLinks(True)
+        text = str(info.get("body") or "").strip()
+        if text:
+            try:
+                view.setMarkdown(text)
+            except Exception:  # noqa: BLE001
+                view.setPlainText(text)
+        else:
+            view.setPlainText("这一版作者没写更新说明，点下面的按钮去 Release 页看看。")
+        lay.addWidget(view, 1)
+
+        # ---- 赞赏：只在更新弹窗里露这一次，纯自愿，不点也不耽误用
+        qr_path = _asset_file("reward_qr.png")
+        try:
+            pix = QtGui.QPixmap(str(qr_path))
+        except Exception:  # noqa: BLE001
+            pix = QtGui.QPixmap()
+        if not pix.isNull():
+            rw = QtWidgets.QHBoxLayout()
+            rw.setSpacing(14)
+            qr = QtWidgets.QLabel()
+            qr.setPixmap(pix.scaled(96, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            qr.setFixedSize(98, 98)
+            qr.setAlignment(Qt.AlignCenter)
+            rw.addWidget(qr)
+            txt = QtWidgets.QLabel(
+                "燧镜又更新啦！\n纯自愿赞赏，请作者喝杯奶茶 ☕\n"
+                "（不给钱也照样全功能，别客气）"
+            )
+            txt.setWordWrap(True)
+            txt.setStyleSheet("color:#9aa4b4;font-size:12px;line-height:1.7;")
+            rw.addWidget(txt, 1)
+            lay.addLayout(rw)
+
+        self.skip_box = QtWidgets.QCheckBox(f"{ver} 别再提醒我")
+        self.skip_box.setToolTip("勾上之后，这个版本不再弹窗；下一个版本照常提醒")
+        lay.addWidget(self.skip_box)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch(1)
+        later = QtWidgets.QPushButton("稍后再看")
+        later.setObjectName("Ghost")
+        later.setMinimumWidth(96)
+        later.clicked.connect(self.reject)
+        btns.addWidget(later)
+        go = QtWidgets.QPushButton("立即更新")
+        go.setObjectName("Primary")
+        go.setMinimumWidth(120)
+        go.clicked.connect(lambda: self._open(url))
+        btns.addWidget(go)
+        lay.addLayout(btns)
+
+    def _open(self, url: str) -> None:
+        if url:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+        self.accept()
+
+    def want_skip(self) -> bool:
+        return bool(self.skip_box and self.skip_box.isChecked())
+
+
+class _UpdSignals(QtCore.QObject):
+    done = QtCore.Signal(str, object)  # ("ok"/"err", 数据)
+
+
+class _UpdJob(QtCore.QRunnable):
+    """后台线程里查 GitHub，别在启动时卡住界面。"""
+
+    def __init__(self, sig: "_UpdSignals"):
+        super().__init__()
+        self.sig = sig
+
+    def run(self) -> None:
+        try:
+            from core import version_check as vc
+
+            self.sig.done.emit("ok", vc.latest())
+        except Exception as exc:  # noqa: BLE001
+            self.sig.done.emit("err", str(exc))
+
+
 def file_fingerprint() -> dict:
     """当前运行的 exe（或源码）指纹：杀毒误报时用来证明是不是同一份文件。"""
     import hashlib
@@ -3823,7 +3956,7 @@ class DeltaPage(QtWidgets.QWidget):
 
 
 class GuideDialog(QtWidgets.QDialog):
-    """新手引导：4 页说清"这东西怎么用"。
+    """新手引导：3 步说清"这东西怎么用"，每步带一个能立刻点的按钮。
 
     第一次启动自动弹一次（config.guide_shown 记着），之后从设置里随时重看。
     """
@@ -3863,6 +3996,13 @@ class GuideDialog(QtWidgets.QDialog):
         foot.addWidget(self.dots)
         foot.addStretch(1)
 
+        self.b_do = QtWidgets.QPushButton("")
+        self.b_do.setObjectName("Ghost")
+        self.b_do.setMinimumWidth(150)
+        self.b_do.setVisible(False)
+        self.b_do.clicked.connect(self._do_action)
+        foot.addWidget(self.b_do)
+
         self.b_prev = QtWidgets.QPushButton("上一步")
         self.b_prev.setObjectName("Ghost")
         self.b_prev.clicked.connect(self._prev)
@@ -3884,92 +4024,96 @@ class GuideDialog(QtWidgets.QDialog):
         self._render()
 
     # ------------------------------------------------------------------
-    def _build_pages(self) -> List[Tuple[str, str, str]]:
+    def _build_pages(self) -> List[Tuple[str, str, str, str, str]]:
+        """3 步，每步都配一个「现在就去」的按钮 —— 看完就能动手，不用自己摸入口。"""
         tw, th = self.cfg.target
         target = f"{tw} × {th}" if tw and th else "1280 × 960"
-        ratio = display.ratio_group(tw, th) if (tw and th) else "4:3"
         return [
             (
-                "一块面板，管住这几件事",
-                "第一次打开先认认路",
+                "① 这块面板管三件事",
+                "认路：分辨率、反作弊、状态灯",
                 f"""
-<div>顶上一块是 <b>分辨率</b>：左边是当前的，右边是你要切的档位，中间一个大按钮，按一下就从
-{target} 和原生之间来回切。旁边的 <b>嘉豪模式</b> 管黑边，只负责看，改还是得去显卡面板点一次。</div>
-<div style="margin-top:10px">第二块是 <b>反作弊优化</b>：把反作弊扫描进程的优先级压到最低，让它别跟游戏抢 CPU 和硬盘。
-勾上「自动守护」就不用管了，游戏重启 ACE 之后会自己再压一次。</div>
-<div style="margin-top:10px">中间四个小块是 <b>CPU / 内存 / 显卡 / 温度</b>：卡的时候瞄一眼，就知道是机器不行还是网络不行。</div>
-<div style="margin-top:10px">最下面那块 <b>工具</b>：着色器缓存一键清理、网络测速、<b>一键推迟 Windows 更新</b>。
-打游戏最怕打到一半被更新拽下去，最多往后挪 35 天，到期自己恢复，不是永久关掉。赛季刚更新那几局最卡，清一下缓存往往就好了。</div>
+<div><b>顶上那块是分辨率</b>：左边是现在的，右边是你要切的档位，中间一个大按钮，
+按一下就从 {target} 和原生之间来回切。切错了再按一次就回来，记不住就去按 <b>Ctrl + Alt + R</b>。</div>
+<div style="margin-top:10px"><b>第二块是反作弊优化</b>：把扫描进程的优先级压到最低，别让它跟游戏抢 CPU。
+勾上「自动守护」就不用管，游戏重启它自己会再压一次。</div>
+<div style="margin-top:10px"><b>CPU / 内存 / 显卡 / 温度</b>四个小块：卡的时候瞄一眼，能分清是机器不行还是网络不行。</div>
+<div style="margin-top:10px"><b>最下面工具区</b>：着色器缓存清理、网络测速、一键推迟 Windows 更新。
+赛季刚更新那几局最卡，清一次缓存往往就好了。</div>
 """,
+                "打开工具页",
+                "tools",
             ),
             (
-                "自带的那几个工具",
-                "不用另装软件，点开就能用",
+                "② 打游戏前开一次「游戏模式」",
+                "设置 → 游戏模式：六组开关，你想要哪样就勾哪样",
                 """
-<div>工具区带 <b>「内置」</b>角标的那几个，是跟着程序一起装进来的，升级时自动换新版，
-不用自己去网上找、也不会重复下载。</div>
-<div style="margin-top:12px"><b>三角洲情报</b>：点「打开页面」直接进软件自己的页面，密码、弹药、假人、收益一屏刷。</div>
-<div style="margin-top:12px"><b>显示器滤镜</b>：改的是显示器输出的伽马曲线——提亮、抬暗部、偏暖偏冷、加对比，
-18 个预设点一下就套上；左边原图、右边滤镜对着看，参数还能细调。关窗自动还原，不注入游戏、不叠画面层。</div>
-<div style="margin-top:12px"><b>qBittorrent</b>：BT 下载器，随包装好，点开就能加种子、下任务。</div>
-<div style="margin-top:12px">老用户升级后启动，内置工具会自己补进列表，不用手动加；自己删掉的那条不会再硬塞回来。</div>
-<div style="margin-top:12px;color:#7b8494">想给某个工具改名字或换图标：在工具区右键那一项。</div>
+<div>进游戏前点一下「游戏模式」，它会按你勾的清单干活，退出时全部放回去：</div>
+<div style="margin-top:10px">· <b>输入法</b>：自动切成英文，聊天时按一下打字键切中文，发送/关闭聊天框再切回英文（只对游戏窗口生效，切回桌面不碰你的中文输入法）</div>
+<div style="margin-top:6px">· <b>后台抑制</b>：把 Steam、Epic 这类启动器<b>挂起</b>，不是杀掉，退出时原样恢复</div>
+<div style="margin-top:6px">· <b>性能</b>：切高性能电源计划、提游戏进程优先级</div>
+<div style="margin-top:6px">· <b>网络</b>：关掉 TCP Nagle，少一点点延迟</div>
+<div style="margin-top:6px">· <b>显示</b>：帧率灯、显示器滤镜自动开关</div>
+<div style="margin-top:6px">· <b>音效</b>：切到你指定的音频输出设备</div>
+<div style="margin-top:10px;color:#7b8494">默认只开输入法那组，其余都关着 —— 不确定的先别勾。</div>
 """,
+                "打开游戏模式设置",
+                "gm",
             ),
             (
-                "最常用的三步",
-                "先做这三件，其它都是补的",
-                f"""
-<div><b>1. 切分辨率</b>：点<input style="background:#1b2230;border:1px solid #2b3546;border-radius:4px;
-padding:1px 6px;color:#20ffe0"> 切换为 {ratio} </input> 那个大按钮（右边下拉能换档位，{target} 只是其中一档），
-切过去再点一次就回原生。忘了切回去就按 <b>Ctrl + Alt + R</b>。</div>
-<div style="margin-top:12px"><b>2. 挂工具</b>：底下工具区点「启动」，或者图标视图里双击。关掉面板它们会继续跑，收进托盘就行。</div>
-<div style="margin-top:12px"><b>3. 开自动化</b>：点顶部「自动化」→ 上面紫色的 <b>一键模板</b> → 点「两条一起加」。
-<br>· A 开战准备：等 30 秒 → 反作弊优化 → 开帧率灯 → 开回放缓冲（<b>不动分辨率</b>，保持你这个显示器原生）
-<br>· B 收尾归档：存最后一段回放 → 关回放 → 关帧率灯 → 还原分辨率
-<br>进程名默认按国际服写，对不上就在规则里改成你任务管理器里那个。</div>
-""",
-            ),
-            (
-                "游戏里能按的键",
-                "这些都不会挡游戏",
+                "③ 游戏里就按这几个键",
+                "都不挡操作，每一个都能单独关",
                 """
 <div><b>Ctrl + Alt + S</b>　全屏截图（自己会先躲开，截完回来）</div>
 <div><b>Ctrl + Alt + Shift + S</b>　框选截图</div>
-<div><b>Ctrl + Alt + B</b>　保存最近 10 分钟（回放缓冲要开着）</div>
-<div><b>Ctrl + Alt + R</b>　切分辨率　<b>Ctrl + Alt + M</b>　打开面板</div>
-<div style="margin-top:12px">录屏在面板上点「录屏」，<b>连系统声音一起录</b>，再按一次停止并保存，文件按日期进「素材」。
-回放缓冲是后台循环存最近 10 分钟，等你按下保存才真正落盘，平时不占多少地方。</div>
-<div style="margin-top:12px">这些键<b>每一个都能单独关</b>：设置 → 热键，每一行前面有个勾，去掉勾这个键就不响应了，别的键照常；勾回来还是原来那个组合，不用重录。</div>
-<div style="margin-top:12px">帧率灯和密码窗都能拖到屏幕任意位置，也能设成 <b>鼠标穿透</b>——看得见、点不到，不影响操作。</div>
+<div><b>Ctrl + Alt + B</b>　存最近 10 分钟（回放缓冲要开着）</div>
+<div><b>Ctrl + Alt + R</b>　切分辨率　　<b>Ctrl + Alt + M</b>　打开面板</div>
+<div style="margin-top:12px">嫌哪个碍事：设置 → 热键，每行前面一个勾，去掉这个键就不响应，别的照常，勾回来还是原来的组合。</div>
+<div style="margin-top:12px">出状况先看<b>日志</b>：右上角会标「正常」或「有错误」；
+<b>一键打包日志</b>会生成一个 zip 并帮你选中，发出来就行，不用截图。</div>
 """,
-            ),
-            (
-                "出状况先看这几处",
-                "别慌，八成是权限或进程名",
-                """
-<div>· <b>反作弊优化不生效</b>：要管理员权限。右键桌面快捷方式 →「以管理员身份运行」，重启后会静默待在托盘。</div>
-<div>· <b>自动化没触发</b>：九成是进程名写错了。任务管理器 →「详细信息」里那一列就是真名，复制过来贴进规则。</div>
-<div>· <b>帧率灯一直是 --</b>：右键悬浮窗，用管理员身份跑一次就有数了。</div>
-<div>· <b>换了电脑或换显示器</b>：程序自己认出来，只更新"原生"基准，<b>不会自己去改你当前的分辨率</b>。</div>
-<div style="margin-top:12px">还搞不定：点顶部 <b>「日志」</b>——右上角会直接标「正常」或「有错误」；
-点下面的 <b>「导出诊断包」</b> 会打成一个 zip 并自动帮你选中，发给我，照着里面能定位到具体哪一步。</div>
-<div style="margin-top:16px;color:#7b8494">这一页看完就可以关掉了。想重看：设置 →「新手引导」。</div>
-""",
+                "试截一张看看",
+                "shot",
             ),
         ]
 
     # ------------------------------------------------------------------
     def _render(self) -> None:
-        title, sub, body = self._pages[self._idx]
+        page = self._pages[self._idx]
+        title, sub, body = page[0], page[1], page[2]
+        do_label = page[3] if len(page) > 3 else ""
         self.head.setText(title)
         self.sub.setText(sub)
         self.body.setText(body)
-        self.dots.setText(f"第 {self._idx + 1} / {len(self._pages)} 页")
+        self.dots.setText(f"第 {self._idx + 1} / {len(self._pages)} 步")
         self.b_prev.setEnabled(self._idx > 0)
         last = self._idx >= len(self._pages) - 1
         self.b_next.setText("开始用了" if last else "下一步")
         self.b_skip.setVisible(not last)
+        self.b_do.setText(do_label)
+        self.b_do.setVisible(bool(do_label))
+
+    def _do_action(self) -> None:
+        """点「现在就去」：先把向导收掉，再把主窗口带到该去的地方。"""
+        page = self._pages[self._idx]
+        key = page[4] if len(page) > 4 else ""
+        self.accept()
+        win = self.win
+        try:
+            if key == "tools":
+                tp = getattr(win, "tools_page", None)
+                if tp is not None:
+                    win.stack.setCurrentWidget(tp)
+                win.show()
+                win.raise_()
+            elif key == "gm":
+                win.show_settings("游戏模式")
+            elif key == "shot":
+                win.show()
+                win.raise_()
+                QTimer.singleShot(650, win.shot_full)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _prev(self) -> None:
         if self._idx > 0:
@@ -5276,7 +5420,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "QListWidget::item { height:36px; padding-left:16px; }"
             "QListWidget::item:selected { background:#152129; color:#37e6cd; }"
         )
-        for name in ("通用", "热键", "显示", "外观", "音频", "高级", "版本与更新"):
+        for name in ("通用", "热键", "显示", "外观", "音频", "高级", "游戏模式", "版本与更新"):
             self.nav.addItem(name)
         body.addWidget(self.nav)
 
@@ -5303,8 +5447,9 @@ class SettingsDialog(QtWidgets.QDialog):
         page_audio, lay_audio = _mk_page()
         page_adv, lay_adv = _mk_page()
         page_version, lay_version = _mk_page()
+        page_gm, lay_gm = _mk_page()
         for sc in (page_general, page_hotkey, page_display, page_skin, page_audio,
-                   page_adv, page_version):
+                   page_adv, page_gm, page_version):
             self.stack.addWidget(sc)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
@@ -5755,34 +5900,18 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addLayout(hw_row)
         self._refresh_hw()
 
-        # ---------- 游戏模式偏好 ----------
-        lay.addWidget(self._group("游戏模式偏好（开模式时套用 · 关模式时放回）"))
-        self.gm_pref_info = QtWidgets.QLabel("")
-        self.gm_pref_info.setObjectName("Small")
-        self.gm_pref_info.setWordWrap(True)
-        lay.addWidget(self.gm_pref_info)
-
-        gm_row = QtWidgets.QHBoxLayout()
-        gm_row.setSpacing(8)
-        self.btn_gm_plan = QtWidgets.QPushButton("记住当前电源计划")
-        self.btn_gm_plan.setObjectName("Ghost")
-        self.btn_gm_plan.clicked.connect(self._remember_gm_plan)
-        gm_row.addWidget(self.btn_gm_plan)
-        self.btn_gm_res = QtWidgets.QPushButton("记住当前分辨率")
-        self.btn_gm_res.setObjectName("Ghost")
-        self.btn_gm_res.clicked.connect(self._remember_gm_res)
-        gm_row.addWidget(self.btn_gm_res)
-        self.btn_gm_clear = QtWidgets.QPushButton("清空偏好")
-        self.btn_gm_clear.setObjectName("Ghost")
-        self.btn_gm_clear.clicked.connect(self._clear_gm_pref)
-        gm_row.addWidget(self.btn_gm_clear)
-        gm_row.addStretch(1)
-        lay.addLayout(gm_row)
-
-        hint_gm = QtWidgets.QLabel("不记也能用：默认进模式切高性能电源、不动分辨率")
-        hint_gm.setObjectName("Small")
-        lay.addWidget(hint_gm)
-        self._refresh_gm_pref()
+        # ---------- 游戏模式（v1.13 起搬进单独的「游戏模式」页）
+        row_gmgo = QtWidgets.QHBoxLayout()
+        row_gmgo.setSpacing(8)
+        self.btn_gm_goto = QtWidgets.QPushButton("打开「游戏模式」页")
+        self.btn_gm_goto.setObjectName("Ghost")
+        self.btn_gm_goto.clicked.connect(lambda: self.goto("游戏模式"))
+        row_gmgo.addWidget(self.btn_gm_goto)
+        lb_gmgo = QtWidgets.QLabel("输入法、后台抑制、电源、Nagle、帧率灯、音频都在那页")
+        lb_gmgo.setObjectName("Small")
+        lb_gmgo.setWordWrap(True)
+        row_gmgo.addWidget(lb_gmgo, 1)
+        lay.addLayout(row_gmgo)
 
         lay = lay_display
         tip_display = QtWidgets.QLabel(
@@ -5960,9 +6089,11 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self._refresh_hk_actual()
 
+        self._build_gm_page(lay_gm)
         self._build_version_page(lay_version)
 
-        for _v in (lay_general, lay_hotkey, lay_display, lay_audio, lay_adv, lay_version):
+        for _v in (lay_general, lay_hotkey, lay_display, lay_audio, lay_adv, lay_gm,
+                   lay_version):
             _v.addStretch(1)
 
         btns = QtWidgets.QHBoxLayout()
@@ -6015,6 +6146,247 @@ class SettingsDialog(QtWidgets.QDialog):
         box.addLayout(row)
         dlg.exec()
 
+    # ------------------------------------------------------------------ 游戏模式
+    _GM_DEF = {
+        "ime": True,      # 输入法：唯一默认开的
+        "pause": False,   # 后台抑制：挂起 Steam / Epic
+        "power": False,   # 切电源计划（老行为默认是按高性能，这里交给开关）
+        "prio": False,    # 提升游戏进程优先级
+        "nagle": False,   # 关 TCP Nagle
+        "fps": False,     # 帧率灯
+        "filter": False,  # 显示器滤镜
+        "audio": False,   # 音频输出切默认设备
+    }
+
+    def _gm_opt(self, key: str) -> bool:
+        opts = getattr(self.cfg, "gm_opts", None)
+        if isinstance(opts, dict) and key in opts:
+            return bool(opts[key])
+        return bool(self._GM_DEF.get(key, False))
+
+    def _set_gm_opt(self, key: str, val: bool) -> None:
+        if not isinstance(getattr(self.cfg, "gm_opts", None), dict):
+            self.cfg.gm_opts = {}
+        self.cfg.gm_opts[key] = bool(val)
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        if hasattr(self.win, "refresh_gm_opts"):
+            try:
+                self.win.refresh_gm_opts()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _save_gm_key(self) -> None:
+        text = (self.edit_gm_key.text() or "").strip()
+        text = text[:8]  # hotkey.parse 那套也吃这么长的
+        if not text:
+            text = "Enter"
+        self.edit_gm_key.setText(text)
+        self.cfg.gm_ime_key = text
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        if hasattr(self.win, "reload_ime_watcher"):
+            try:
+                self.win.reload_ime_watcher()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _save_gm_proc(self) -> None:
+        text = (self.edit_gm_proc.text() or "").strip()[:200]
+        self.edit_gm_proc.setText(text)
+        self.cfg.gm_procs = text
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def goto(self, name: str) -> None:
+        """按页名跳转：新手引导、全局搜索都靠它直达，不用用户自己翻。"""
+        if not name:
+            return
+        for i in range(self.nav.count()):
+            it = self.nav.item(i)
+            if name in (it.text() or ""):
+                self.nav.setCurrentRow(i)
+                return
+
+    def _build_gm_page(self, lay) -> None:
+        """游戏模式：进游戏前点一下，照这张清单动手；退出时一项项放回去。"""
+        tip = QtWidgets.QLabel(
+            "进游戏前开一次「游戏模式」，它照你勾的清单干活，退出时全部放回去。\n"
+            "默认只开「输入法」那组，别的想要再勾 —— 不确定的先别勾。"
+        )
+        tip.setObjectName("Small")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        # ---------- 输入法
+        lay.addWidget(self._group("输入法"))
+        self.chk_gm_ime = QtWidgets.QCheckBox("开游戏模式时，把游戏窗口的输入法切成英文")
+        self.chk_gm_ime.setChecked(self._gm_opt("ime"))
+        self.chk_gm_ime.setToolTip(
+            "只作用于游戏进程那个窗口的输入法上下文；切回桌面、别的窗口照旧用你的中文输入法"
+        )
+        self.chk_gm_ime.toggled.connect(lambda v: self._set_gm_opt("ime", v))
+        lay.addWidget(self.chk_gm_ime)
+
+        row_ime = QtWidgets.QHBoxLayout()
+        row_ime.setSpacing(8)
+        lb_key = QtWidgets.QLabel("打字切换键")
+        lb_key.setMinimumWidth(76)
+        row_ime.addWidget(lb_key)
+        self.edit_gm_key = QtWidgets.QLineEdit(
+            str(getattr(self.cfg, "gm_ime_key", "Enter") or "Enter")
+        )
+        self.edit_gm_key.setFixedWidth(110)
+        self.edit_gm_key.setMaxLength(8)
+        self.edit_gm_key.setToolTip("按一下切中文，再按一下切回英文；默认 Enter，也能填 T、Y、/")
+        self.edit_gm_key.editingFinished.connect(self._save_gm_key)
+        row_ime.addWidget(self.edit_gm_key)
+        hint_key = QtWidgets.QLabel("按下 → 中文；再按一次（发送 / 关聊天框）→ 英文")
+        hint_key.setObjectName("Small")
+        hint_key.setWordWrap(True)
+        row_ime.addWidget(hint_key, 1)
+        lay.addLayout(row_ime)
+
+        row_proc = QtWidgets.QHBoxLayout()
+        row_proc.setSpacing(8)
+        lb_proc = QtWidgets.QLabel("游戏进程名")
+        lb_proc.setMinimumWidth(76)
+        row_proc.addWidget(lb_proc)
+        self.edit_gm_proc = QtWidgets.QLineEdit(str(getattr(self.cfg, "gm_procs", "") or ""))
+        self.edit_gm_proc.setPlaceholderText("留空 = 自动认铺满屏幕的窗口；建议填真名，如 deltaforce.exe")
+        self.edit_gm_proc.setToolTip("逗号分隔，可填多个；任务管理器「详细信息」那一列就是真名")
+        self.edit_gm_proc.editingFinished.connect(self._save_gm_proc)
+        row_proc.addWidget(self.edit_gm_proc, 1)
+        lay.addLayout(row_proc)
+
+        hint_proc = QtWidgets.QLabel(
+            "只有在名单里的进程窗口才动输入法。留空时退一步认「铺满整屏」的那个窗口 —— "
+            "浏览器全屏看视频也会被算进来，所以最好把真名填上。"
+        )
+        hint_proc.setObjectName("Small")
+        hint_proc.setWordWrap(True)
+        lay.addWidget(hint_proc)
+
+        # 本机到底能不能切：一眼看清，省得勾了没反应找不到原因
+        try:
+            _en_ok = bool(ime.pick_english())
+            _cn_ok = bool(ime.pick_chinese())
+        except Exception:  # noqa: BLE001
+            _en_ok = _cn_ok = False
+        if _en_ok and _cn_ok:
+            _probe_txt = "本机探测：英文键盘 ✓　中文输入法 ✓ —— 两个方向都能切。"
+        elif _en_ok:
+            _probe_txt = (
+                "本机探测：英文键盘 ✓　中文输入法 ✗ —— 系统里没装拼音这类输入法，"
+                "进游戏能切英文，但打字键只能停在英文（装个微软拼音就有了）。"
+            )
+        else:
+            _probe_txt = (
+                "本机探测：没找到英文键盘布局 —— 这项会空转。"
+                "到「设置 → 时间和语言 → 语言」里加一个「英语(美国)」再回来。"
+            )
+        probe = QtWidgets.QLabel(_probe_txt)
+        probe.setObjectName("Small")
+        probe.setWordWrap(True)
+        lay.addWidget(probe)
+
+        # ---------- 后台抑制
+        lay.addWidget(self._group("后台抑制"))
+        self.chk_gm_pause = QtWidgets.QCheckBox(
+            "把 Steam / Epic 这类启动器挂起（不是杀掉，退出时恢复）"
+        )
+        self.chk_gm_pause.setChecked(self._gm_opt("pause"))
+        self.chk_gm_pause.setToolTip(
+            "挂起 = 冻结它的线程，不吃 CPU 也不占显卡；关模式时原样唤醒。"
+            "被挂起的启动器在下游戏、聊天时不会动，别在下载中途开模式"
+        )
+        self.chk_gm_pause.toggled.connect(lambda v: self._set_gm_opt("pause", v))
+        lay.addWidget(self.chk_gm_pause)
+
+        # ---------- 性能
+        lay.addWidget(self._group("性能"))
+        self.chk_gm_power = QtWidgets.QCheckBox("切到高性能电源计划")
+        self.chk_gm_power.setChecked(self._gm_opt("power"))
+        self.chk_gm_power.toggled.connect(lambda v: self._set_gm_opt("power", v))
+        lay.addWidget(self.chk_gm_power)
+
+        self.chk_gm_prio = QtWidgets.QCheckBox("提升游戏进程优先级（默认关）")
+        self.chk_gm_prio.setChecked(self._gm_opt("prio"))
+        self.chk_gm_prio.setToolTip(
+            "这是对游戏进程本身动手，属于新行为：老版本刻意不碰游戏进程。"
+            "只改优先级，不注入、不改内存；游戏崩溃就别勾"
+        )
+        self.chk_gm_prio.toggled.connect(lambda v: self._set_gm_opt("prio", v))
+        lay.addWidget(self.chk_gm_prio)
+
+        self.gm_pref_info = QtWidgets.QLabel("")
+        self.gm_pref_info.setObjectName("Small")
+        self.gm_pref_info.setWordWrap(True)
+        lay.addWidget(self.gm_pref_info)
+
+        gm_row = QtWidgets.QHBoxLayout()
+        gm_row.setSpacing(8)
+        self.btn_gm_plan = QtWidgets.QPushButton("记住当前电源计划")
+        self.btn_gm_plan.setObjectName("Ghost")
+        self.btn_gm_plan.clicked.connect(self._remember_gm_plan)
+        gm_row.addWidget(self.btn_gm_plan)
+        self.btn_gm_res = QtWidgets.QPushButton("记住当前分辨率")
+        self.btn_gm_res.setObjectName("Ghost")
+        self.btn_gm_res.clicked.connect(self._remember_gm_res)
+        gm_row.addWidget(self.btn_gm_res)
+        self.btn_gm_clear = QtWidgets.QPushButton("清空偏好")
+        self.btn_gm_clear.setObjectName("Ghost")
+        self.btn_gm_clear.clicked.connect(self._clear_gm_pref)
+        gm_row.addWidget(self.btn_gm_clear)
+        gm_row.addStretch(1)
+        lay.addLayout(gm_row)
+        self._refresh_gm_pref()
+
+        # ---------- 网络
+        lay.addWidget(self._group("网络"))
+        self.chk_gm_nagle = QtWidgets.QCheckBox("关掉 TCP Nagle（少一点点延迟）")
+        self.chk_gm_nagle.setChecked(self._gm_opt("nagle"))
+        self.chk_gm_nagle.setToolTip(
+            "改的是系统级的 TcpAckFrequency 注册表项，需要管理员，而且重连网卡才生效。"
+            "对延迟敏感的游戏有点用，副作用是极少数老游戏发包变碎"
+        )
+        self.chk_gm_nagle.toggled.connect(lambda v: self._set_gm_opt("nagle", v))
+        lay.addWidget(self.chk_gm_nagle)
+
+        # ---------- 显示
+        lay.addWidget(self._group("显示"))
+        self.chk_gm_fps = QtWidgets.QCheckBox("开模式时自动开帧率灯")
+        self.chk_gm_fps.setChecked(self._gm_opt("fps"))
+        self.chk_gm_fps.toggled.connect(lambda v: self._set_gm_opt("fps", v))
+        lay.addWidget(self.chk_gm_fps)
+
+        self.chk_gm_filter = QtWidgets.QCheckBox("开模式时自动开显示器滤镜")
+        self.chk_gm_filter.setChecked(self._gm_opt("filter"))
+        self.chk_gm_filter.toggled.connect(lambda v: self._set_gm_opt("filter", v))
+        lay.addWidget(self.chk_gm_filter)
+
+        # ---------- 音效
+        lay.addWidget(self._group("音效"))
+        self.chk_gm_audio = QtWidgets.QCheckBox("开模式时切到指定的音频输出设备")
+        self.chk_gm_audio.setChecked(self._gm_opt("audio"))
+        self.chk_gm_audio.setToolTip("用「音频」页里设的默认设备；没指定就什么都不做")
+        self.chk_gm_audio.toggled.connect(lambda v: self._set_gm_opt("audio", v))
+        lay.addWidget(self.chk_gm_audio)
+
+        note = QtWidgets.QLabel(
+            "老规矩：这些开关只管「开关模式时做什么」，不常驻、不后台偷跑。"
+            "有任何一项没生效，日志里会写明是哪一步断了。"
+        )
+        note.setObjectName("Small")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
     def _build_version_page(self, lay) -> None:
         """版本、指纹、检查更新、更新日志、作者 —— 原来「关于」的东西都在这里。"""
         icon = QtWidgets.QLabel()
@@ -6048,6 +6420,32 @@ class SettingsDialog(QtWidgets.QDialog):
         fp_tip.setAlignment(Qt.AlignCenter)
         fp_tip.setStyleSheet("color:#5f6b7c;font-size:11px;")
         lay.addWidget(fp_tip)
+
+        # ---- 请作者喝杯咖啡：纯自愿、不影响任何功能
+        lay.addWidget(self._group("请作者喝杯咖啡 ☕"))
+        rw_line = QtWidgets.QLabel("如果燧镜帮到了你，欢迎扫码赞赏支持。")
+        rw_line.setAlignment(Qt.AlignHCenter)
+        rw_line.setWordWrap(True)
+        rw_line.setStyleSheet("color:#c9d3df;font-size:12.5px;")
+        lay.addWidget(rw_line)
+
+        rw_row = QtWidgets.QHBoxLayout()
+        rw_row.addStretch(1)
+        self.reward_qr = _RewardQr(_asset_file("reward_qr.png"), self)
+        rw_row.addWidget(self.reward_qr)
+        rw_row.addStretch(1)
+        lay.addLayout(rw_row)
+
+        rw_tap = QtWidgets.QLabel("点一下图片放大　·　纯自愿赠与，不影响任何功能")
+        rw_tap.setAlignment(Qt.AlignHCenter)
+        rw_tap.setWordWrap(True)
+        rw_tap.setStyleSheet("color:#68758a;font-size:11px;")
+        lay.addWidget(rw_tap)
+        if self.reward_qr.pixmap().isNull():
+            # 兜底：图真没带上也不能留个空框，说清去哪儿看
+            rw_tap.setText("赞赏码没随包带上，重下一份完整安装包即可")
+            rw_tap.setStyleSheet("color:#ffc9c9;font-size:11px;")
+            self.reward_qr.hide()
 
         # ---- 更新
         lay.addWidget(self._group("更新"))
@@ -6111,36 +6509,7 @@ class SettingsDialog(QtWidgets.QDialog):
         author.setStyleSheet("color:#9aa4b4;font-size:12px;margin-top:8px;")
         lay.addWidget(author)
 
-        # ---- 请作者喝杯咖啡：纯自愿、不影响任何功能
-        lay.addWidget(self._group("请作者喝杯咖啡 ☕"))
-        rw_line = QtWidgets.QLabel("如果燧镜帮到了你，欢迎扫码赞赏支持。")
-        rw_line.setAlignment(Qt.AlignHCenter)
-        rw_line.setWordWrap(True)
-        rw_line.setStyleSheet("color:#c9d3df;font-size:12.5px;")
-        lay.addWidget(rw_line)
-        rw_note = QtWidgets.QLabel("（纯自愿赠与，不影响任何功能使用）")
-        rw_note.setAlignment(Qt.AlignHCenter)
-        rw_note.setWordWrap(True)
-        rw_note.setStyleSheet("color:#68758a;font-size:11px;")
-        lay.addWidget(rw_note)
-
-        rw_row = QtWidgets.QHBoxLayout()
-        rw_row.addStretch(1)
-        self.reward_qr = _RewardQr(_asset_file("reward_qr.png"), self)
-        rw_row.addWidget(self.reward_qr)
-        rw_row.addStretch(1)
-        lay.addLayout(rw_row)
-
-        rw_tap = QtWidgets.QLabel("点一下图片放大，扫起来更准")
-        rw_tap.setAlignment(Qt.AlignHCenter)
-        rw_tap.setWordWrap(True)
-        rw_tap.setStyleSheet("color:#68758a;font-size:11px;")
-        lay.addWidget(rw_tap)
-        if self.reward_qr.pixmap().isNull():
-            # 兜底：图真没带上也不能留个空框，说清去哪儿看
-            rw_tap.setText("赞赏码没随包带上，重下一份完整安装包即可")
-            rw_tap.setStyleSheet("color:#ffc9c9;font-size:11px;")
-            self.reward_qr.hide()
+        # ---- 请作者喝杯咖啡（旧位置：已上移到第一屏）
 
 
 
@@ -6175,6 +6544,41 @@ class SettingsDialog(QtWidgets.QDialog):
             subprocess.Popen(["explorer", "/select,", str(path)])
         except Exception:  # noqa: BLE001
             pass
+
+    def _online_update_check(self) -> None:
+        """启动后悄悄查一次 GitHub Release：查到比本机新才弹窗，没网就算了。"""
+        if getattr(self, "_upd_busy", False):
+            return
+        self._upd_busy = True
+        self._upd_sig = _UpdSignals(self)
+        self._upd_sig.done.connect(self._on_upd_checked)
+        try:
+            QtCore.QThreadPool.globalInstance().start(_UpdJob(self._upd_sig))
+        except Exception:  # noqa: BLE001
+            self._upd_busy = False
+
+    def _on_upd_checked(self, state: str, data) -> None:
+        """（后台线程查完）主线程收尾：判断要不要弹。"""
+        self._upd_busy = False
+        if state != "ok" or not isinstance(data, dict):
+            return  # 没网 / 被墙 / Release 还没建：一律静默，不打扰
+        ver = str(data.get("version") or "")
+        if not ver:
+            return
+        from core import updater as _up
+
+        if not _up.is_newer(ver, APP_VERSION):
+            return
+        if ver == str(getattr(self.cfg, "upd_skip", "") or ""):
+            return
+        dlg = UpdateDialog(self, data, APP_VERSION)
+        dlg.exec()
+        if dlg.want_skip():
+            self.cfg.upd_skip = ver
+            try:
+                self.cfg.save()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _check_update(self) -> None:
         from core import updater as up
@@ -7537,6 +7941,7 @@ class ToolsCard(QtWidgets.QFrame):
             except Exception:  # noqa: BLE001
                 pass
         self.lan.lan_id = getattr(self.win.cfg, "lan_id", "")
+        self.lan.app_version = APP_VERSION  # 手机页面顶栏那行小字用它
         self.lan.pushed.connect(self._on_lan_push)
         QtWidgets.QApplication.clipboard().dataChanged.connect(self._on_clip_change)
         self._clip_mute_until = 0.0  # 自己写剪贴板后的一小段时间里，别再当成「新复制」捡一遍
@@ -13077,6 +13482,20 @@ class MainWindow(QtWidgets.QWidget):
         self.hwrec = hwreport.Recorder(step=2.5)
         self.hwrec.on = bool(getattr(self.cfg, "hw_record", False))
 
+        # v1.13：游戏模式的输入法接管 —— 只在开模式的时候才转起来
+        self.ime = ime.ImeWatcher(self)
+        self.ime.games_provider = self._gm_games
+        try:
+            self.ime.self_names = {
+                str(Path(sys.executable).name).lower(),
+                "python.exe", "pythonw.exe", "explorer.exe",
+            }
+        except Exception:  # noqa: BLE001
+            pass
+
+        # v1.13：启动 6 秒后悄悄查一次 GitHub。有新版本才弹窗，没网/被墙静默跳过
+        QTimer.singleShot(6000, self._online_update_check)
+
 
         # 接收"双击程序图标"发来的命令
         self.cmd_timer = QTimer(self)
@@ -15383,6 +15802,101 @@ class MainWindow(QtWidgets.QWidget):
             return False
         return self._gm_powercfg("/setactive", guid)[0]
 
+    def _online_update_check(self) -> None:
+        """启动 6 秒后悄悄查一次 GitHub Release：比本机新才弹窗，没网/被墙就静默。"""
+        if getattr(self, "_upd_busy", False):
+            return
+        self._upd_busy = True
+        self._upd_sig = _UpdSignals(self)
+        self._upd_sig.done.connect(self._on_upd_checked)
+        try:
+            QtCore.QThreadPool.globalInstance().start(_UpdJob(self._upd_sig))
+        except Exception:  # noqa: BLE001
+            self._upd_busy = False
+
+    def _on_upd_checked(self, state: str, data) -> None:
+        """（后台线程查完）主线程收尾：判断要不要弹。"""
+        self._upd_busy = False
+        if state != "ok" or not isinstance(data, dict):
+            return  # 没网 / 被墙 / Release 还没建：一律静默，不打扰
+        ver = str(data.get("version") or "")
+        if not ver:
+            return
+        from core import updater as _up
+
+        if not _up.is_newer(ver, APP_VERSION):
+            return
+        if ver == str(getattr(self.cfg, "upd_skip", "") or ""):
+            return
+        if getattr(self, "_upd_dialog_open", False):
+            return
+        self._upd_dialog_open = True
+        try:
+            dlg = UpdateDialog(self, data, APP_VERSION)
+            dlg.exec()
+            if dlg.want_skip():
+                self.cfg.upd_skip = ver
+                try:
+                    self.cfg.save()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            self._upd_dialog_open = False
+
+    def _gm_flag(self, key: str) -> bool:
+        """读「游戏模式」那页的开关；没存过就走默认表。"""
+        opts = getattr(self.cfg, "gm_opts", None)
+        if isinstance(opts, dict) and key in opts:
+            return bool(opts[key])
+        try:
+            return bool(SettingsDialog._GM_DEF.get(key, False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _gm_games(self) -> list:
+        """设置里填的游戏进程名（留空 = 自动认铺满屏幕的那个窗口）。"""
+        raw = str(getattr(self.cfg, "gm_procs", "") or "")
+        for sep in ("；", ";", "，", "、", "|"):
+            raw = raw.replace(sep, ",")
+        return [x.strip().lower() for x in raw.split(",") if x.strip()]
+
+    def _gm_apply_ime(self, notes=None) -> None:
+        """按「输入法」那组开关决定要不要接管。只作用于游戏窗口，别的窗口一律不碰。"""
+        if not self._gm_flag("ime"):
+            self.ime.stop()
+            return
+        vk = 0x0D
+        try:
+            from core.hotkey import vk_for
+
+            vk = int(vk_for(str(getattr(self.cfg, "gm_ime_key", "Enter") or "Enter")) or 0x0D)
+        except Exception:  # noqa: BLE001
+            vk = 0x0D
+        self.ime.set_key_vk(vk)
+        if self.ime.running:
+            return  # 已经在跑了：换键就够了，别打断当前那个窗口的状态
+        if self.ime.start():
+            if notes is not None:
+                notes.append("输入法待命")
+        else:
+            msg = self.ime.last_error() or "输入法这块没接管成功，先照旧用"
+            try:
+                self.toast(msg, False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def reload_ime_watcher(self) -> None:
+        """设置页改了打字键：正在跑就按新键重挂一遍，没在跑就只记下来。"""
+        if not getattr(self, "_gm_on", False):
+            return
+        self._gm_apply_ime()
+
+    def refresh_gm_opts(self) -> None:
+        """设置页勾了/取消了一项：正在游戏模式里就立刻跟着变。"""
+        if not getattr(self, "_gm_on", False):
+            return
+        self._gm_apply_ime()
+
     def set_game_mode(self, on: bool) -> None:
         """游戏模式：只动自己的东西 —— 壁纸、采集频率、系统电源计划。
 
@@ -15439,6 +15953,7 @@ class MainWindow(QtWidgets.QWidget):
                             self.refresh_resolution()
                         except Exception:  # noqa: BLE001
                             pass
+            self._gm_apply_ime(notes)
             self.toast("游戏模式已开：" + ("、".join(notes) if notes else "这台机器没什么好省的"))
         else:
             self._gm_restore()
@@ -15482,6 +15997,10 @@ class MainWindow(QtWidgets.QWidget):
 
     def _gm_restore(self) -> None:
         """把游戏模式动过的东西一件件放回去。退出程序时也会走一次。"""
+        try:
+            self.ime.stop()          # 输入法：把进游戏前那个布局还回去
+        except Exception:  # noqa: BLE001
+            pass
         art = getattr(self, "_gm_art", None)
         if art is not None:
             self._gm_art = None
@@ -17409,8 +17928,13 @@ class MainWindow(QtWidgets.QWidget):
     def open_audio_settings(self) -> None:
         self.show_settings()
 
-    def show_settings(self) -> None:
-        SettingsDialog(self).exec()
+    def show_settings(self, page: str = "") -> None:
+        dlg = SettingsDialog(self)
+        try:
+            dlg.goto(page)
+        except Exception:  # noqa: BLE001
+            pass
+        dlg.exec()
         self.refresh_resolution()
 
     def set_autostart_enabled(self, checked: bool) -> None:

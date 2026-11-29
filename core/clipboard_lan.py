@@ -260,6 +260,7 @@ align-items:center;gap:3px;white-space:nowrap}
 #clinlost .lbtns{display:flex;gap:10px;margin-top:18px}
 #clinlost button{margin:0;flex:1;padding:12px;border-radius:12px;font-size:13.5px}
 #clinlost #lostother{border-color:var(--card-bd);background:var(--tile);color:var(--fg2);font-weight:500}
+.head .ver{font-size:11px;color:var(--fg3,#8a9aa2);margin-top:5px;letter-spacing:.3px}
 </style>
 </head>
 <body class="glass">
@@ -280,6 +281,7 @@ align-items:center;gap:3px;white-space:nowrap}
 <div class="head">
   <h1>燧镜<span id="dot" class="dot"></span></h1>
   <div class="sub">同一个 WiFi 内直连，不走公网，不经过任何服务器</div>
+  <div class="ver" id="appver"></div>
 </div>
 
 <div id="wrap">
@@ -1026,11 +1028,23 @@ if(Q.get("pg")) gotoPage(+Q.get("pg"));
     el.classList.remove("on");
   }
 
+  // 顶部那一行小字：页面版本等于电脑端版本；App 壳要是报了版本，就一起显示出来
+  function fillVer(j) {
+    var el = document.getElementById("appver");
+    if (!el || !j || !j.version) return;
+    var shell = (window.FlintNative && window.FlintNative.appVersion)
+      ? String(window.FlintNative.appVersion) : "";
+    el.textContent = shell
+      ? "App " + shell + " · 页面 " + j.version
+      : "页面 " + j.version + "（跟电脑端同版本）";
+  }
+
   async function ping() {
     try {
       var r = await fetch("/api/info?t=" + T, { cache: "no-store" });
       if (!r.ok) throw new Error("http" + r.status);
-      await r.json();
+      var j = await r.json();
+      fillVer(j);
       if (fails) {
         fails = 0;
         hide();
@@ -1229,6 +1243,7 @@ class LanBridge(QtCore.QObject):
         self._link_timer.setInterval(2000)
         self._link_timer.timeout.connect(self._poll_link)
         self.clip_provider = None    # 无参，返回剪贴板开关是否启用
+        self.app_version = ""        # 电脑端版本号，由主窗口塞进来；手机端页面拿它显示
 
     # ---------------------------------------------------------------- 状态
     @property
@@ -1659,6 +1674,7 @@ def _make_handler(bridge: LanBridge):
                         "port": bridge.port,
                         "pair": bool(bridge.pair_code),
                         "left": bridge.pair_left(),
+                        "version": getattr(bridge, "app_version", "") or "",
                     },
                     ensure_ascii=False,
                 )

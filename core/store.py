@@ -645,6 +645,19 @@ class Config:
         # gm_plan 空 = 走默认高性能；gm_res 空 = 不动分辨率
         self.gm_plan: str = ""
         self.gm_res: List[int] = []
+        # ---- v1.13 新增
+        # gm_opts：游戏模式里那六组开关。空 dict = 全按默认（只有输入法开）
+        self.gm_opts: dict = {}
+        # gm_ime_key：打字切换键，默认 Enter
+        self.gm_ime_key: str = "Enter"
+        # gm_procs：哪些进程算「游戏」（输入法接管只在这几个窗口里生效）；空 = 自动认全屏
+        self.gm_procs: str = ""
+        # upd_skip：点了「这个版本别再提醒」的版本号，空 = 不跳过
+        self.upd_skip: str = ""
+        # guide_done：3 步新手引导走完没有
+        self.guide_done: bool = False
+        # badge：群友/内测的专属称号，空 = 不显示
+        self.badge: str = ""
         # 游戏服务器地址（可选）：测速时额外打这个，填 "host" 或 "host:端口"
         self.ping_host: str = ""
         # 悬浮窗贴哪一侧：left / right
@@ -762,6 +775,14 @@ class Config:
                 self.gm_res = []
         else:
             self.gm_res = []
+        # v1.13
+        gopts = raw.get("gm_opts")
+        self.gm_opts = dict(gopts) if isinstance(gopts, dict) else {}
+        self.gm_ime_key = str(raw.get("gm_ime_key", "Enter") or "Enter").strip()[:8] or "Enter"
+        self.gm_procs = str(raw.get("gm_procs", "") or "").strip()[:200]
+        self.upd_skip = str(raw.get("upd_skip", "") or "").strip()[:24]
+        self.guide_done = bool(raw.get("guide_done", False))
+        self.badge = str(raw.get("badge", "") or "").strip()[:16]
         self.audio_a = str(raw.get("audio_a", "") or "").strip()
         self.audio_b = str(raw.get("audio_b", "") or "").strip()
         self.ping_host = str(raw.get("ping_host", "") or "").strip()
@@ -1069,6 +1090,12 @@ class Config:
             "music_volume": round(float(getattr(self, "music_volume", 0.7)), 4),
             "gm_plan": getattr(self, "gm_plan", ""),
             "gm_res": list(getattr(self, "gm_res", []) or []),
+            "gm_opts": dict(getattr(self, "gm_opts", {}) or {}),
+            "gm_ime_key": getattr(self, "gm_ime_key", "Enter"),
+            "gm_procs": getattr(self, "gm_procs", ""),
+            "upd_skip": getattr(self, "upd_skip", ""),
+            "guide_done": bool(getattr(self, "guide_done", False)),
+            "badge": getattr(self, "badge", ""),
             "ping_host": self.ping_host,
             "hotkeys": dict(self.hotkeys),
             "close_to_tray": self.close_to_tray,
