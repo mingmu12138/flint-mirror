@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
@@ -436,8 +436,9 @@ class FilterWindow(QtWidgets.QWidget):
         self._refresh_state()
 
     def _refresh_state(self) -> None:
+        name = (self._preset or "").strip()
         if sf.is_active(self._dev):
-            self.state_lbl.setText("已启用")
+            self.state_lbl.setText(f"已启用 · {name}" if name else "已启用")
             self.state_lbl.setStyleSheet(
                 "font-size:12px;color:#7dffe8;background:rgba(32,255,224,.12);"
                 "border:1px solid rgba(32,255,224,.40);border-radius:9px;padding:3px 10px;"
@@ -448,6 +449,16 @@ class FilterWindow(QtWidgets.QWidget):
                 "font-size:12px;color:#ffd166;background:rgba(255,209,102,.10);"
                 "border:1px solid rgba(255,209,102,.34);border-radius:9px;padding:3px 10px;"
             )
+
+    def status_text(self) -> Tuple[str, str]:
+        """工具格上那一行：正在用哪套滤镜。没开就返回空，让格子写回「打开页面」。"""
+        try:
+            if not self._dev or not sf.is_active(self._dev):
+                return ("", "")
+        except Exception:  # noqa: BLE001
+            return ("", "")
+        name = (self._preset or "").strip()
+        return (f"● 使用中 · {name}" if name else "● 使用中 · 自己调的", "#20ffe0")
 
     # ------------------------------------------------------------ 预览
     def _grab(self) -> None:

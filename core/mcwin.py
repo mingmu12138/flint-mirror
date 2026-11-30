@@ -83,6 +83,105 @@ def _card() -> QtWidgets.QFrame:
     return frame
 
 
+class TemplateDialog(QtWidgets.QDialog):
+    """模板填空窗：只负责把 {0} {1} 这些空位填掉，拼好的指令再落到底部指令条。"""
+
+    def __init__(self, parent, label: str, tmpl: str, fields) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"{label} · 填参数")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self.setStyleSheet(
+            f"QDialog{{background:{BG};}}"
+            "QLabel{background:transparent;color:#dbe7f2;}"
+        )
+        self._tmpl = tmpl
+        self._edits: List[QtWidgets.QLineEdit] = []
+
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(9)
+
+        head = QtWidgets.QLabel(label)
+        head.setStyleSheet("font-size:13px;font-weight:700;color:#dff6ff;")
+        v.addWidget(head)
+
+        tip = QtWidgets.QLabel("只填下面这几格，指令我来拼；填完落在底部「即将发送」，你确认后再点发送" if fields
+                               else "这条不用填参数，直接塞进指令条")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#7d8fa3;font-size:11.5px;")
+        v.addWidget(tip)
+
+        for cap, ph in fields:
+            lab = QtWidgets.QLabel(cap)
+            lab.setStyleSheet("color:#93a6ba;font-size:11.5px;")
+            v.addWidget(lab)
+            ed = QtWidgets.QLineEdit()
+            ed.setFixedHeight(32)
+            ed.setPlaceholderText(ph)
+            ed.setStyleSheet(INPUT_CSS)
+            ed.textChanged.connect(self._refresh)
+            ed.returnPressed.connect(self._on_enter)
+            v.addWidget(ed)
+            self._edits.append(ed)
+
+        self.preview = QtWidgets.QLabel("")
+        self.preview.setWordWrap(True)
+        self.preview.setStyleSheet(
+            f"color:{MAIN};font-family:{MONO};font-size:12px;"
+            "background:rgba(32,255,224,.07);border:1px solid rgba(32,255,224,.25);"
+            "border-radius:9px;padding:7px 10px;"
+        )
+        v.addWidget(self.preview)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.setSpacing(8)
+        btns.addStretch(1)
+        cancel = QtWidgets.QPushButton("取消")
+        cancel.setFixedHeight(30)
+        cancel.setStyleSheet(BTN_GHOST)
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(cancel)
+        self.ok_btn = QtWidgets.QPushButton("填入指令条")
+        self.ok_btn.setFixedHeight(30)
+        self.ok_btn.setStyleSheet(BTN_PRIMARY)
+        self.ok_btn.setMinimumWidth(110)
+        self.ok_btn.clicked.connect(self.accept)
+        btns.addWidget(self.ok_btn)
+        v.addLayout(btns)
+
+        self._refresh()
+        if self._edits:
+            self._edits[0].setFocus()
+
+    def _filled(self) -> bool:
+        return all((e.text() or "").strip() for e in self._edits)
+
+    def _render(self) -> str:
+        cmd = self._tmpl
+        for i, e in enumerate(self._edits):
+            val = " ".join((e.text() or "").split())
+            cmd = cmd.replace("{%d}" % i, val or "{%d}" % i)
+        return " ".join(cmd.split())
+
+    def _refresh(self, *_: object) -> None:
+        cmd = self._render()
+        self.preview.setText(cmd)
+        self.ok_btn.setEnabled(self._filled() if self._edits else True)
+
+    def _on_enter(self) -> None:
+        for i, e in enumerate(self._edits):
+            if self.sender() is e:
+                if i + 1 < len(self._edits):
+                    self._edits[i + 1].setFocus()
+                elif self.ok_btn.isEnabled():
+                    self.accept()
+                return
+
+    def command(self) -> str:
+        return self._render()
+
+
 class MCWindow(QtWidgets.QWidget):
     """主窗口点「MC 指令台」时弹出来的独立窗口。"""
 
@@ -107,7 +206,7 @@ class MCWindow(QtWidgets.QWidget):
 
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setStyleSheet(TAB_CSS)
-        self.tabs.addTab(self._build_quick(), "快捷指令")
+        self.tabs.addTab(self._scroll_page(self._build_quick()), "快捷指令")
         self.tabs.addTab(self._build_give(), "NBT 生成器")
         self.tabs.addTab(self._build_fill(), "区域填充")
         self.tabs.addTab(self._build_hist(), "发送记录")
@@ -227,11 +326,28 @@ class MCWindow(QtWidgets.QWidget):
         return box
 
     # ---------------------------------------------------------------- 1 快捷指令
+    @staticmethod
+    def _scroll_page(page: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        """内容超高的页包一层滚动，避免被窗口压扁后控件互相重叠。"""
+        sa = QtWidgets.QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setStyleSheet("QScrollArea{background:transparent;border:none;}"
+                         "QScrollBar:vertical{width:8px;background:transparent;}"
+                         "QScrollBar::handle:vertical{background:#2a3f4e;border-radius:4px;min-height:40px;}"
+                         "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}")
+        sa.setWidget(page)
+        return sa
+
     def _build_quick(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(12)
+
+        lay.addWidget(self._build_search(), 0)
+        lay.addWidget(self._build_tp(), 0)
 
         world = [q for q in mccmd.QUICK if q.get("group") == "world"]
         clean = [q for q in mccmd.QUICK if q.get("group") == "clean"]
@@ -273,6 +389,151 @@ class MCWindow(QtWidgets.QWidget):
     def _quick(self, cmd: str) -> None:
         self.cmd_edit.setText(cmd)
         self._dispatch(cmd)
+
+    # ---------------------------------------------------------------- 搜指令
+    def _build_search(self) -> QtWidgets.QWidget:
+        card = _card()
+        v = QtWidgets.QVBoxLayout(card)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(8)
+
+        head = QtWidgets.QLabel("搜指令")
+        head.setStyleSheet("font-size:12.5px;font-weight:700;color:#dff6ff;")
+        v.addWidget(head)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(7)
+        self.search_edit = QtWidgets.QLineEdit()
+        self.search_edit.setFixedHeight(34)
+        self.search_edit.setPlaceholderText("输关键词：夜视 / 时间 / gamerule / 清怪 / 传送…")
+        self.search_edit.setStyleSheet(INPUT_CSS)
+        self.search_edit.textChanged.connect(self._on_search)
+        self.search_edit.returnPressed.connect(self._search_send_first)
+        row.addWidget(self.search_edit, 1)
+
+        clr = QtWidgets.QPushButton("清空")
+        clr.setFixedHeight(34)
+        clr.setStyleSheet(BTN_GHOST)
+        clr.clicked.connect(lambda: self.search_edit.clear())
+        row.addWidget(clr, 0)
+        v.addLayout(row)
+
+        self.search_hint = QtWidgets.QLabel("")
+        self.search_hint.setWordWrap(True)
+        self.search_hint.setStyleSheet("color:#7d8fa3;font-size:11px;")
+        v.addWidget(self.search_hint)
+
+        self.search_area = QtWidgets.QWidget()
+        self.search_area.setStyleSheet("background:transparent;")
+        self.search_grid = QtWidgets.QGridLayout(self.search_area)
+        self.search_grid.setContentsMargins(0, 0, 0, 0)
+        self.search_grid.setSpacing(7)
+        v.addWidget(self.search_area)
+
+        self._on_search("")
+        return card
+
+    def _clear_grid(self) -> None:
+        while self.search_grid.count():
+            it = self.search_grid.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def _on_search(self, text: str) -> None:
+        self._clear_grid()
+        words = [w.lower() for w in (text or "").strip().split() if w]
+        hits = []
+        for q in mccmd.SEARCH:
+            pool = (str(q.get("label", "")) + str(q.get("cmd", "")) + str(q.get("kw", ""))).lower()
+            if all(w in pool for w in words):
+                hits.append(q)
+        if not words:
+            self.search_hint.setText(f"输关键词（可空格分词）就能翻出全部 {len(mccmd.SEARCH)} 条，回车直接发第一条")
+            self.search_area.setVisible(False)
+            return
+        elif not hits:
+            self.search_hint.setText("没搜到。换个词试试：夜视 / 清怪 / 传送 / gamerule / 难度")
+            self.search_area.setVisible(False)
+            return
+        else:
+            more = f"（还有 {len(hits) - 24} 条，把词打细一点）" if len(hits) > 24 else ""
+            self.search_hint.setText(f"命中 {len(hits)} 条{more}")
+            hits = hits[:24]
+
+        cols = 3
+        self.search_area.setVisible(True)
+        for i, q in enumerate(hits):
+            btn = QtWidgets.QPushButton(str(q.get("label", q.get("cmd", ""))))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(34)
+            btn.setToolTip(str(q.get("cmd", "")))
+            btn.setStyleSheet(BTN_WARN if q.get("danger") else BTN_SOFT)
+            cmd = str(q.get("cmd", ""))
+            btn.clicked.connect(lambda _=False, c=cmd: self._quick(c))
+            self.search_grid.addWidget(btn, i // cols, i % cols)
+
+    def _search_send_first(self) -> None:
+        text = (self.search_edit.text() or "").strip()
+        if not text:
+            return
+        words = [w.lower() for w in text.split() if w]
+        for q in mccmd.SEARCH:
+            pool = (str(q.get("label", "")) + str(q.get("cmd", "")) + str(q.get("kw", ""))).lower()
+            if all(w in pool for w in words):
+                self._quick(str(q.get("cmd", "")))
+                return
+        self.search_hint.setText("没搜到这条，换个词再回车")
+
+    # ---------------------------------------------------------------- 传人模板
+    def _build_tp(self) -> QtWidgets.QWidget:
+        card = _card()
+        v = QtWidgets.QVBoxLayout(card)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(8)
+
+        head = QtWidgets.QLabel("传人 · 模板（只填名字，不用记语法）")
+        head.setStyleSheet("font-size:12.5px;font-weight:700;color:#dff6ff;")
+        v.addWidget(head)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setSpacing(7)
+        cols = 4
+        for i, item in enumerate(mccmd.TP_TEMPLATES):
+            btn = QtWidgets.QPushButton(str(item.get("label", "")))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(34)
+            btn.setToolTip(str(item.get("tmpl", "")))
+            btn.setStyleSheet(BTN_SOFT)
+            btn.clicked.connect(lambda _=False, it=item: self._tmpl_click(it))
+            grid.addWidget(btn, i // cols, i % cols)
+        v.addLayout(grid)
+
+        note = QtWidgets.QLabel(
+            "点一个 → 弹小窗填玩家名或坐标 → 拼好的指令落在底部「即将发送」，看一眼没问题再点发送。"
+            "名字要和游戏里一模一样，区分大小写；没名字的可以先点「看 TA 的坐标」把坐标抄下来。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#7d8fa3;font-size:11px;")
+        v.addWidget(note)
+        return card
+
+    def _tmpl_click(self, item) -> None:
+        label = str(item.get("label", "模板"))
+        tmpl = str(item.get("tmpl", ""))
+        fields = tuple(item.get("fields", ()) or ())
+        if fields:
+            dlg = TemplateDialog(self, label, tmpl, fields)
+            if dlg.exec() != QtWidgets.QDialog.Accepted:
+                return
+            cmd = dlg.command()
+        else:
+            cmd = " ".join(tmpl.split())
+        self.cmd_edit.setText(cmd)
+        self.cmd_edit.setFocus()
+        self.cmd_edit.setCursorPosition(len(cmd))
+        self.tip_lbl.setStyleSheet("color:#93a6ba;font-size:11.5px;")
+        self.tip_lbl.setText("已填进「即将发送」，确认后再点发送")
 
     # ---------------------------------------------------------------- 2 NBT 生成器
     def _build_give(self) -> QtWidgets.QWidget:

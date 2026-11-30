@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.14.1"
+APP_VERSION = "v1.14.2"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1098,6 +1098,10 @@ class ModTile(QtWidgets.QFrame):
             tip = "文件不在了：换盘或挪过目录？右键编辑重新指一下"
         elif self.mod.kind == KIND_PAGE:
             txt, color = "打开页面", "#8a7bd4"
+            st = self.win.page_status_text((self.mod.path or "").strip())
+            if st and st[0]:
+                txt, color = st[0], st[1]
+                tip = "正在用这套滤镜：点开能改参数、换预设或还原"
         elif self.mod.kind == KIND_REMOTE:
             txt, color = ("三方·下载" if self.mod.dl else "三方·官网"), "#8a7bd4"
         elif self.mod.kind != KIND_EXE:
@@ -1311,9 +1315,15 @@ class ModCard(QtWidgets.QFrame):
             self.status_label.setStyleSheet("color:#ff6b6b; font-size:11px;")
             self.status_label.setToolTip("文件不在了：换盘或挪过目录？右键编辑重新指一下")
         elif self.mod.kind == KIND_PAGE:
-            self.status_label.setText("● 内置页面")
-            self.status_label.setStyleSheet("color:#8a7bd4; font-size:11px;")
-            self.status_label.setToolTip("内置页面：点按钮直接切过去，不启动外部程序")
+            st = self.win.page_status_text((self.mod.path or "").strip())
+            if st and st[0]:
+                self.status_label.setText(st[0])
+                self.status_label.setStyleSheet(f"color:{st[1]}; font-size:11px;")
+                self.status_label.setToolTip("正在用这套滤镜：点开能改参数、换预设或还原")
+            else:
+                self.status_label.setText("● 内置页面")
+                self.status_label.setStyleSheet("color:#8a7bd4; font-size:11px;")
+                self.status_label.setToolTip("内置页面：点按钮直接切过去，不启动外部程序")
         elif self.mod.kind == KIND_REMOTE:
             self.status_label.setText("● 三方工具")
             self.status_label.setStyleSheet("color:#8a7bd4; font-size:11px;")
@@ -19068,6 +19078,17 @@ class MainWindow(QtWidgets.QWidget):
             win = self.filter_win
         win.show_window()
         self.toast("滤镜窗已打开：左边原图、右边是这套参数的效果")
+
+    def page_status_text(self, key: str) -> tuple:
+        """内置页面格上那一行字。目前只有显示器滤镜会变：正在用哪套。"""
+        if key == "filter":
+            win = getattr(self, "filter_win", None)
+            if win is not None:
+                try:
+                    return win.status_text()
+                except Exception:  # noqa: BLE001
+                    return ("", "")
+        return ("", "")
 
     def open_mc(self) -> None:
         """MC 指令台：独立窗口，四个页签，关掉只是隐藏。"""
