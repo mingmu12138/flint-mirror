@@ -135,6 +135,14 @@ Function TestLocked
 FunctionEnd
 
 Function .onInit
+  ; 装的过程中禁止把界面拉起来：launcher.py 启动时会查这个标记，
+  ; 有就直接提示「正在安装」并退出。少了这道闸，用户中途点一下桌面图标
+  ; 就会把 bundled 里的 exe/dll 全锁上，安装器一个个报「无法打开要写入的文件」。
+  CreateDirectory "$APPDATA\燧镜"
+  FileOpen $0 "$APPDATA\燧镜\.installing" w
+  FileWrite $0 "installing"
+  FileClose $0
+
   ; /UPDATING = 软件自己拉起的一次升级：装完要把新版本重新打开
   ${GetParameters} $R0
   ${GetOptions} $R0 "/UPDATING" $R1
@@ -156,6 +164,11 @@ Function .onInit
       MessageBox MB_OK|MB_ICONEXCLAMATION "文件仍被占用。$\r$\n$\r$\n请打开任务管理器，先点「详细信息」再「以管理员权限运行」，手动结束 燧镜.exe、adb.exe、AudioPlaybackConnector64.exe、scrcpy.exe，然后重新安装。"
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+; 装完（或被取消）就把标记撤掉，否则软件打不开
+Function .onGUIEnd
+  Delete "$APPDATA\燧镜\.installing"
 FunctionEnd
 
 Section "主程序" SecMain
@@ -255,6 +268,8 @@ Section "主程序" SecMain
 
   ; ---- 升级模式：装完自己把新版本打开 ----
   ; 静默安装不会走完成页，所以这里自己拉一次
+  ; 先撤掉安装中标记，否则新版本一起就被自己的守卫拦下
+  Delete "$APPDATA\燧镜\.installing"
   ${If} $UPDATING != ""
     ExecShell "open" "$INSTDIR\${APP_EXE}"
   ${EndIf}

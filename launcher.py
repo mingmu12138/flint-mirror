@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -76,8 +77,53 @@ def run_gui(show_panel: bool = True) -> int:
     return run(show_panel)
 
 
+INSTALL_FLAG = ("燧镜", ".installing")
+
+
+def _install_guard(notify: bool = True) -> bool:
+    """安装中不许启动。
+
+    安装器会先把安装目录里的 exe / bundled 里的 dll 全部写一遍；
+    这时候把界面拉起来，ad芷 / 音频回放助手也会跟着起，
+    对应的文件就被锁住，安装器会一个文件一个文件地报
+    「无法打开要写入的文件」。所以安装期间直接拦掉。
+    标记文件超过 15 分钟自动作废，免得安装被强行中断后一直开不了软件。
+    """
+    try:
+        appdata = os.environ.get("APPDATA")
+        if not appdata:
+            return False
+        flag = os.path.join(appdata, *INSTALL_FLAG)
+        age = time.time() - os.stat(flag).st_mtime
+    except (OSError, TypeError, AttributeError):
+        return False
+    if age >= 15 * 60:
+        return False
+    if not notify:
+        return True
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            "燧镜 正在安装，等安装完成后再打开。\n\n"
+            "如果安装已经取消，等 15 分钟后会自动解除这个限制。",
+            "燧镜",
+            0x40 | 0x40000,  # MB_ICONINFORMATION | MB_TOPMOST
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 def main() -> int:
     args = sys.argv[1:]
+
+    # 0) 安装期间不开界面：否则 bundled 里的 exe/dll 被锁，
+    #    安装器会一个个报「无法打开要写入的文件」。救援模式不拦。
+    if not any(a in args for a in ("--panic", "--restore", "--toggle")):
+        if _install_guard():
+            return 0
 
     # 0) 先把崩溃捕获挂上：无控制台时，异常只能靠日志看到
     try:
