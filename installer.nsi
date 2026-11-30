@@ -55,6 +55,8 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var UPDATING
+Var LOCKED
+Var ELEVMODE
 
 Function LaunchApp
   ExecShell "open" "$INSTDIR\${APP_EXE}"
@@ -95,13 +97,65 @@ Function KillAll
   Sleep 1200
 FunctionEnd
 
+; 杀完之后再验一遍：这几个文件只要还被锁着，后面 File /r 必弹
+; 「无法打开要写入的文件」。常见成因是燧镜/adb 以管理员权限在跑，
+; 普通权限的安装器杀不掉它们（taskkill 会「拒绝访问」）。
+Function TestLocked
+  StrCpy $LOCKED 0
+
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${APP_EXE}" a
+    ${If} ${Errors}
+      StrCpy $LOCKED 1
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+
+  ${If} ${FileExists} "$INSTDIR\bundled\scrcpy\AdbWinApi.dll"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\bundled\scrcpy\AdbWinApi.dll" a
+    ${If} ${Errors}
+      StrCpy $LOCKED 1
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+
+  ${If} ${FileExists} "$INSTDIR\bundled\apc\AudioPlaybackConnector64.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\bundled\apc\AudioPlaybackConnector64.exe" a
+    ${If} ${Errors}
+      StrCpy $LOCKED 1
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   ; /UPDATING = 软件自己拉起的一次升级：装完要把新版本重新打开
   ${GetParameters} $R0
   ${GetOptions} $R0 "/UPDATING" $R1
   StrCpy $UPDATING $R1
+  ; /ELEV = 已经以管理员身份重来的一次，避免反复自我重启
+  ${GetOptions} $R0 "/ELEV" $R1
+  StrCpy $ELEVMODE $R1
 
   Call KillAll
+  Call TestLocked
+
+  ${If} $LOCKED == 1
+    ${If} $ELEVMODE == ""
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION "安装目录里的文件还被人占着，普通权限杀不掉。$\r$\n$\r$\n通常是燧镜本身，或者它拉起来的 adb.exe / AudioPlaybackConnector64.exe 以管理员权限在跑。$\r$\n$\r$\n是否以管理员身份重新运行安装程序？" IDNO NoElev
+      ExecShell "runas" "$EXEPATH" "$R0 /ELEV"
+      Quit
+      NoElev:
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "文件仍被占用。$\r$\n$\r$\n请打开任务管理器，先点「详细信息」再「以管理员权限运行」，手动结束 燧镜.exe、adb.exe、AudioPlaybackConnector64.exe、scrcpy.exe，然后重新安装。"
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section "主程序" SecMain
@@ -147,6 +201,8 @@ Section "主程序" SecMain
   ${EndIf}
 
   ; ---- 铺文件 ----
+  ; 装前再杀一次：用户可能在这几分钟里又把燧镜/投屏拉起来了
+  Call KillAll
   File /r "${SRC_DIR}\*.*"
 
   ; ---- 把用户的东西放回来 ----
