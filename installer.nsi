@@ -216,7 +216,9 @@ Section "主程序" SecMain
   ; ---- 铺文件 ----
   ; 装前再杀一次：用户可能在这几分钟里又把燧镜/投屏拉起来了
   Call KillAll
-  File /r "${SRC_DIR}\*.*"
+  ; config.json 是用户自己的设置，分发版里那份只是首次运行的默认值；
+  ; 中途取消安装时恢复代码走不到，会把设置整个换成默认值。所以直接不铺它。
+  File /r /x config.json "${SRC_DIR}\*.*"
 
   ; ---- 把用户的东西放回来 ----
   ${If} ${FileExists} "$TEMP\燧镜_keep\config.json"
