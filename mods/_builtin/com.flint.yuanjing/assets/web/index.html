@@ -810,14 +810,14 @@
     stickEl.style.left = (padState.stick.x * 100) + "%";
     stickEl.style.top = (padState.stick.y * 100) + "%";
     stickEl.style.bottom = "auto";
+    if (!padState.mpad) padState.mpad = { x: .28, y: .48 };
     const mOn = padState.mode === "mouse";
-    stickEl.style.display = mOn ? "none" : "";
     mpadEl.classList.toggle("on", mOn);
-    mpadEl.style.left = (padState.stick.x * 100) + "%";
-    mpadEl.style.top = (padState.stick.y * 100) + "%";
+    mpadEl.style.left = (padState.mpad.x * 100) + "%";
+    mpadEl.style.top = (padState.mpad.y * 100) + "%";
     mpadEl.style.bottom = "auto";
     pPreset.textContent = padState.preset.toUpperCase();
-    pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
+    pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
   }
 
   function bindPadBtn(el, b) {
@@ -855,7 +855,7 @@
   // 摇杆：八个方向按 WASD，或者整个摇杆当鼠标（FPS 视野）
   const STICK_DZ = 0.22;
   const DIR_KEYS = ["W", "A", "S", "D"];
-  let stickPid = null, stickHeld = new Set(), stickDx = 0, stickDy = 0, stickRaf = 0;
+  let stickPid = null, stickHeld = new Set();
 
   function stickApply(dx, dy) {
     const want = new Set();
@@ -875,9 +875,6 @@
   function stickRelease() {
     for (const k of stickHeld) keySend(k, false);
     stickHeld = new Set();
-    stickDx = stickDy = 0;
-    cancelAnimationFrame(stickRaf);
-    stickRaf = 0;
     knobEl.style.transform = "translate(0,0)";
     stickEl.classList.remove("act");
   }
@@ -890,19 +887,7 @@
     const len = Math.hypot(dx, dy);
     if (len > 1) { dx /= len; dy /= len; }
     knobEl.style.transform = `translate(${(dx * r.width * 0.27).toFixed(1)}px, ${(dy * r.height * 0.27).toFixed(1)}px)`;
-    if (padState.mode === "mouse") {
-      stickDx = dx; stickDy = dy;
-      if (!stickRaf) {
-        const loop = () => {
-          if (!stickPid) { stickRaf = 0; return; }
-          if (stickDx || stickDy) sendInput({ k: "rel", dx: stickDx * 16, dy: stickDy * 16 });
-          stickRaf = requestAnimationFrame(loop);
-        };
-        stickRaf = requestAnimationFrame(loop);
-      }
-    } else {
-      stickApply(dx, dy);
-    }
+    stickApply(dx, dy);
   }
 
   stickEl.addEventListener("pointerdown", (e) => {
@@ -982,7 +967,7 @@
     mPid = e.pointerId;
     try { mpadEl.setPointerCapture(mPid); } catch (_) {}
     if (padEditOn) {
-      mpadEl._x0 = padState.stick.x; mpadEl._y0 = padState.stick.y;
+      mpadEl._x0 = padState.mpad.x; mpadEl._y0 = padState.mpad.y;
       mpadEl._sx = e.clientX; mpadEl._sy = e.clientY;
       return;
     }
@@ -995,10 +980,10 @@
     if (e.pointerId !== mPid) return;
     if (padEditOn) {
       const dx = e.clientX - mpadEl._sx, dy = e.clientY - mpadEl._sy;
-      padState.stick.x = Math.min(0.62, Math.max(0.01, mpadEl._x0 + dx / innerWidth));
-      padState.stick.y = Math.min(0.78, Math.max(0.05, mpadEl._y0 + dy / innerHeight));
-      mpadEl.style.left = (padState.stick.x * 100) + "%";
-      mpadEl.style.top = (padState.stick.y * 100) + "%";
+      padState.mpad.x = Math.min(0.74, Math.max(0.01, mpadEl._x0 + dx / innerWidth));
+      padState.mpad.y = Math.min(0.74, Math.max(0.05, mpadEl._y0 + dy / innerHeight));
+      mpadEl.style.left = (padState.mpad.x * 100) + "%";
+      mpadEl.style.top = (padState.mpad.y * 100) + "%";
       return;
     }
     mpadMove(e);
@@ -1058,7 +1043,7 @@
     padState.mode = padState.mode === "mouse" ? "wasd" : "mouse";
     savePad(); renderPad();
     stickRelease(); mpadReset();
-    pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
+    pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
   };
 
   pEdit.onclick = () => {
