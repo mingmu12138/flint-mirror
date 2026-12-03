@@ -734,6 +734,17 @@ class Config:
                 raw = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 raw = {}
+        if not raw:
+            # 配置丢了（装包顶掉、写到一半断电）就从上一份副本捡回来，
+            # 至少模组列表和分辨率不会一下子清零
+            bak = path.with_name(CONFIG_NAME + ".bak")
+            if bak.exists():
+                try:
+                    raw = json.loads(bak.read_text(encoding="utf-8"))
+                    if raw:
+                        print("[燧镜] config.json 读不出来，用上一份副本恢复")
+                except (OSError, json.JSONDecodeError):
+                    raw = {}
 
         native = raw.get("native") or []
         if isinstance(native, (list, tuple)) and len(native) >= 2:
@@ -1179,7 +1190,14 @@ class Config:
             "rules": [r.to_dict() for r in self.rules],
         }
         try:
-            config_path().write_text(
+            path = config_path()
+            # 先留一份上一版，主文件写坏了还能回去
+            try:
+                if path.exists():
+                    path.with_name(CONFIG_NAME + ".bak").write_bytes(path.read_bytes())
+            except OSError:
+                pass
+            path.write_text(
                 json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
             )
         except OSError:

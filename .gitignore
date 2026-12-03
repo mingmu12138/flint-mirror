@@ -55,3 +55,8 @@ cache/
 
 # 键鼠宏（每人自己录的，别混进仓库）
 宏/
+config.json.bak
+_pg_*.html
+_pg_*.png
+_shot_*.png
+_vp.html

@@ -606,6 +606,24 @@ def _system_blur(hwnd: int, alpha: int = 0xA0,
     return "none"
 
 
+def _hard_redraw(hwnd: int) -> None:
+    """让窗口连同所有子控件整块擦掉重画。
+
+    Qt 的 repaint 只保证 Qt 自己那份后缓冲换上去，窗口跑在亚克力分层窗口上时，
+    DWM 那边还留着上一页的合成结果；切页后旧页的字就会印在新页上。这里直接叫
+    Windows 把整棵控件树作废、擦背景、立刻重画，DWM 必须重算这一块。
+    """
+    import ctypes
+
+    try:
+        # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+        ctypes.windll.user32.RedrawWindow(
+            ctypes.c_void_p(int(hwnd)), None, None, 0x0001 | 0x0004 | 0x0080 | 0x0100
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _noise_pixmap(size: int = 180):
     """一张可平铺的细颗粒纹理，毛玻璃模式铺在窗口底上。"""
     global _NOISE_PM
@@ -1677,6 +1695,16 @@ CHANGELOG = [
             "新：手机连着燧镜这一页时，点「远镜」由电脑把远镜的链接（含码和口令）顺着这条通道递过去，"
             "手机拿到直接进画面；远镜还没开的话，电脑那边顺手替你起一个，不用回电脑上点「启用」",
             "改：远镜只认一个码。二维码就是入口，扫一下直接进去，四位码缩成小字「备用码」，只在手填地址时用",
+            "改：手机端「远镜」从底栏挪到第一页。状态页那条改成「文件互传 / 剪贴板 / 远镜」三格并排，"
+            "图标加名字，一条不再占一整张卡；底栏回到五格",
+            "改：手机端第一页压紧。电脑状态四格的字号、间距、进度条各收一档，卡片内边距和音乐卡同步缩小，"
+            "一屏能看全状态、三格入口和音乐，不用先往下滑",
+            "修：远镜画面不再跟着手机的「锁定方向」。远镜一开就是全向跟随，横着拿就横过来；"
+            "右上多一颗旋转按钮，直接和当前方向反过来，系统锁了竖屏也能转；退出远镜恢复系统设置",
+            "修：换页残影。玻璃和液态玻璃窗口下切到另一页，上一页的字和卡片有时还印在新页上；"
+            "现在切页时叫 Windows 把整棵控件树擦掉重画，磨砂层重新套一遍，并在几十毫秒内补两下",
+            "修：配置丢了自己捡回来。每次保存前留一份 config.json 副本，主文件读不出来或不存在时用副本恢复，"
+            "模组列表、分辨率、热键不会一下子清零",
         ],
     ),
     (
@@ -5681,6 +5709,12 @@ class SettingsDialog(QtWidgets.QDialog):
                    page_adv, page_gm, page_version):
             self.stack.addWidget(sc)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        # 这一栏也是玻璃窗里的透明页，换页同样整块重画，免得上一层留影
+        self.nav.currentRowChanged.connect(
+            lambda *_: QtCore.QTimer.singleShot(
+                0, lambda: (self.repaint(), self.window().repaint())
+            )
+        )
         self.nav.setCurrentRow(0)
 
         lay = lay_general
@@ -14650,6 +14684,9 @@ class MainWindow(QtWidgets.QWidget):
         self.stack = QtWidgets.QStackedWidget()
         self.stack.setStyleSheet("QStackedWidget { background: transparent; }")
         outer.addWidget(self.stack)
+        # 玻璃窗是分层透明的：切页后旧页那层像素没被清掉就会赖在新页上面。
+        # 每次换页整窗重画一遍，残影就没地方躲了。
+        self.stack.currentChanged.connect(self._wipe_ghost)
 
         self.home_page = QtWidgets.QWidget()
         self.home_page.setObjectName("HomePage")
@@ -17970,6 +18007,21 @@ class MainWindow(QtWidgets.QWidget):
             QTimer.singleShot(0, self._round_corners)
         self._sync_art_mask()
 
+    def _wipe_ghost(self, *_args) -> None:
+        """换页后把整个窗口重画一次；液态玻璃带噪点，局部重绘会留下上一页的痕。"""
+        def go():
+            try:
+                _hard_redraw(int(self.winId()))
+                w = self.stack.currentWidget()
+                if w is not None:
+                    w.update()
+                self.update()
+                self.repaint()
+            except Exception:  # noqa: BLE001
+                pass
+
+        QtCore.QTimer.singleShot(0, go)
+
     def paintEvent(self, event) -> None:
         # 经典模式交给样式表画；玻璃 / 液态玻璃底下那一层自己画，圆角才真的圆
         if not _glass_on:
@@ -18987,9 +19039,14 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
         QTimer.singleShot(0, self._flush_backdrop)
+        # 只重画一次不够：切页动画和磨砂层是两拍完成的，再补两下
+        for delay in (30, 110):
+            QTimer.singleShot(delay, self._flush_backdrop)
 
     def _flush_backdrop(self) -> None:
         try:
+            # 先把旧页那层像素从系统那边作废掉，再让 Qt 重画、磨砂重套
+            _hard_redraw(int(self.winId()))
             self.update()
             self.repaint()
             if getattr(self, "_sys_blur_mode", "none") in ("acrylic", "blur"):

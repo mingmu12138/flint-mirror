@@ -96,7 +96,7 @@ background:rgba(128,128,128,.55);vertical-align:2px}
 #wrap{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 16px 104px}
 .page{display:none}
 .page.on{display:block}
-.card{margin-bottom:12px;padding:14px;border:1px solid var(--card-bd);border-radius:16px;
+.card{margin-bottom:12px;padding:12px;border:1px solid var(--card-bd);border-radius:16px;
 background:var(--card);transition:background .25s ease,border-color .25s ease}
 body.glass .card{-webkit-backdrop-filter:blur(15px) saturate(135%);backdrop-filter:blur(15px) saturate(135%)}
 .labw{display:flex;align-items:center;gap:6px}
@@ -104,18 +104,29 @@ body.glass .card{-webkit-backdrop-filter:blur(15px) saturate(135%);backdrop-filt
 .lab{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;
 font-size:12.5px;color:var(--fg2)}
 .hint{color:var(--fg3);font-size:11.5px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.tile{padding:12px;border-radius:13px;background:var(--tile);border:1px solid var(--tile-bd)}
-.tk{font-size:11.5px;color:var(--fg2);margin-bottom:6px}
-.tv{font:20px/1.1 ui-monospace,Consolas,monospace;font-weight:600;
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile{padding:9px 10px;border-radius:12px;background:var(--tile);border:1px solid var(--tile-bd)}
+.tk{font-size:11px;color:var(--fg2);margin-bottom:3px}
+.tv{font:17px/1.05 ui-monospace,Consolas,monospace;font-weight:600;
 font-variant-numeric:tabular-nums;color:var(--fg)}
-.tu{font-size:11px;color:var(--fg3);margin-top:4px}
-.bar{margin-top:9px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
+.tu{font-size:10px;color:var(--fg3);margin-top:2px}
+.bar{margin-top:6px;height:4px;border-radius:3px;background:var(--line);overflow:hidden}
+/* 第一页的快捷格：图标 + 名字，铺一行就够，别每条占一整张卡 */
+.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.qcard{cursor:pointer;padding:11px 6px 9px;border:1px solid var(--card-bd);border-radius:14px;
+background:var(--card);display:flex;flex-direction:column;align-items:center;gap:6px}
+body.glass .qcard{-webkit-backdrop-filter:blur(15px) saturate(135%);backdrop-filter:blur(15px) saturate(135%)}
+.qcard:active{filter:brightness(1.06)}
+.qcard .qi{width:30px;height:30px;border-radius:10px;display:flex;align-items:center;
+justify-content:center;background:var(--accent-bg)}
+.qcard .qi svg{width:17px;height:17px;stroke:var(--accent);fill:none;
+stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.qcard .qn{font-size:12px;font-weight:600;color:var(--fg)}
 .bar i{display:block;height:100%;width:0;border-radius:3px;
 background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .35s ease}
 .foot{margin-top:10px;font-size:11.5px;color:var(--fg2);line-height:1.6}
-.mnow{display:flex;align-items:center;gap:11px}
-.mcov{width:48px;height:48px;border-radius:12px;flex:none;background:var(--tile);
+.mnow{display:flex;align-items:center;gap:9px}
+.mcov{width:42px;height:42px;border-radius:12px;flex:none;background:var(--tile);
 border:1px solid var(--tile-bd);background-size:cover;background-position:center;
 display:flex;align-items:center;justify-content:center;color:var(--fg3)}
 .mcov svg{width:17px;height:17px;opacity:.7}
@@ -124,16 +135,16 @@ display:flex;align-items:center;justify-content:center;color:var(--fg3)}
 overflow:hidden;text-overflow:ellipsis}
 .mt2{font-size:11.5px;color:var(--fg3);margin-top:2px;white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
-.mbar{margin-top:12px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
+.mbar{margin-top:10px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
 .mbar i{display:block;height:100%;width:0;border-radius:3px;
 background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .3s linear}
 .mtime{display:flex;justify-content:space-between;margin-top:5px;
 font:11px/1 ui-monospace,Consolas,monospace;color:var(--fg3)}
-.mctl{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:13px}
-.mctl .mbtn{width:46px;height:46px;margin:0;padding:0;border-radius:50%;
+.mctl{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:10px}
+.mctl .mbtn{width:42px;height:42px;margin:0;padding:0;border-radius:50%;
 border:1px solid var(--card-bd);background:var(--tile);color:var(--fg2);
 display:flex;align-items:center;justify-content:center}
-.mctl .mbtn.big{width:58px;height:58px;border-color:var(--accent-bd);
+.mctl .mbtn.big{width:52px;height:52px;border-color:var(--accent-bd);
 background:var(--accent-bg);color:var(--accent)}
 .mctl .mbtn svg{width:19px;height:19px;fill:currentColor;stroke:none}
 .mctl .mbtn.big svg{width:23px;height:23px}
@@ -318,29 +329,30 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       </div>
       <div class="foot" id="f1"></div>
     </div>
-    <div class="card shortcut" onclick="gotoPage(2)">
-      <div class="srow">
-        <div class="sico"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round">
-          <line x1="8" y1="4" x2="8" y2="16"/><line x1="8" y1="16" x2="4.6" y2="12"/>
-          <line x1="8" y1="16" x2="11.4" y2="12"/>
-          <line x1="17" y1="20" x2="17" y2="8"/><line x1="17" y1="8" x2="20.4" y2="12"/>
-          <line x1="17" y1="8" x2="13.6" y2="12"/>
+    <div class="quick">
+      <div class="qcard" onclick="gotoPage(2)">
+        <div class="qi"><svg viewBox="0 0 24 24">
+          <line x1="8" y1="5" x2="8" y2="15"/><line x1="8" y1="15" x2="5" y2="11"/>
+          <line x1="8" y1="15" x2="11" y2="11"/>
+          <line x1="17" y1="19" x2="17" y2="9"/><line x1="17" y1="9" x2="20" y2="13"/>
+          <line x1="17" y1="9" x2="14" y2="13"/>
         </svg></div>
-        <div class="stxt"><div class="st1">文件互传</div>
-          <div class="st2" id="sf1">电脑上的文件、手机传上去的东西</div></div>
-        <div class="sarw">›</div>
+        <div class="qn">文件互传</div>
       </div>
-    </div>
-    <div class="card shortcut" onclick="gotoPage(3)">
-      <div class="srow">
-        <div class="sico"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round">
+      <div class="qcard" onclick="gotoPage(3)">
+        <div class="qi"><svg viewBox="0 0 24 24">
           <rect x="5" y="4" width="14" height="16" rx="3"/>
           <line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="13" x2="15" y2="13"/>
           <line x1="9" y1="17" x2="13" y2="17"/>
         </svg></div>
-        <div class="stxt"><div class="st1">剪贴板</div>
-          <div class="st2" id="sf2">电脑上复制的东西，手机上能拿</div></div>
-        <div class="sarw">›</div>
+        <div class="qn">剪贴板</div>
+      </div>
+      <div class="qcard" id="yjCard">
+        <div class="qi"><svg viewBox="0 0 24 24">
+          <rect x="3" y="5" width="18" height="12" rx="2.4"/>
+          <line x1="8" y1="20" x2="16" y2="20"/>
+        </svg></div>
+        <div class="qn">远镜</div>
       </div>
     </div>
     <div class="card">
@@ -510,11 +522,6 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       <circle cx="12" cy="12" r="3.2"/>
       <path d="M12 4.2v2.4M12 17.4v2.4M4.2 12h2.4M17.4 12h2.4M6.5 6.5l1.7 1.7M15.8 15.8l1.7 1.7M17.5 6.5l-1.7 1.7M8.2 15.8l-1.7 1.7"/>
     </svg>设置</button>
-  <button id="navYj" data-remote="1">
-    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round">
-      <rect x="3" y="5" width="18" height="12" rx="2.4"/>
-      <line x1="8" y1="20" x2="16" y2="20"/>
-    </svg>远镜</button>
 </nav>
 
 <script>
@@ -652,9 +659,9 @@ function gotoPage(i){
 document.querySelectorAll(".nav button").forEach(function(b){
   b.onclick = function(){ gotoPage(+b.dataset.p); };
 });
-/* 「远镜」那一格不是分页：顺着现在这条连着的小通道，让电脑把远镜的链接递过来，
-   拿到就直接盖画面，不用退出去再扫一次码 */
-var yjBtn = document.getElementById("navYj");
+/* 第一页「远镜」那一格：顺着现在这条连着的小通道，让电脑把远镜的链接递过来，
+   拿到就直接盖画面，不用退出去再扫一次码；电脑那头没开，这边一句话就让它自己起 */
+var yjBtn = document.getElementById("yjCard");
 if(yjBtn){
   yjBtn.onclick = function(){
     if(!(window.FlintNative && window.FlintNative.startYuanJing)){
@@ -664,7 +671,7 @@ if(yjBtn){
     fetch("/api/yuanjing?t=" + T, {cache: "no-store"}).then(function(r){ return r.json(); })
       .then(function(d){
         if(d && d.on && d.url){ window.FlintNative.startYuanJing(d.url); return; }
-        alert("电脑那头远镜没起来，回电脑上主页点一下「远镜」再试。");
+        alert("电脑那头远镜没开起来。看下装的是不是 v1.14.3，或者电脑上主页点一下「远镜」。");
       })
       .catch(function(){ alert("问不到电脑那头的远镜，检查一下是不是断开了。"); });
   };
