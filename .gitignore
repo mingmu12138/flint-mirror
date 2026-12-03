@@ -38,6 +38,7 @@ delta_cache.json
 # 模组运行时状态（每台机器不一样，别进仓库）
 mod_state.json
 mods_data/
+mods/*/data/
 
 # 个人配置（含本机路径）
 config.json

@@ -85,6 +85,7 @@ class RemoteServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._pipe_lock = threading.Lock()
+        self._idle_at = 0.0        # 最后一个观众走了的时刻，见 _pipeline 的空闲退出
         self._quit_evt: asyncio.Event | None = None
         self._enc: H264Encoder | None = None
 
@@ -128,6 +129,7 @@ class RemoteServer:
     # ---------- 采集线程的启停（没人连就停，省风扇噪音） ----------
     def _start_pipeline(self):
         with self._pipe_lock:
+            self._idle_at = 0.0
             if self._thread and self._thread.is_alive():
                 return
             self._stop.clear()
@@ -151,6 +153,7 @@ class RemoteServer:
     # ---------- 采集编码线程 ----------
     def _pipeline(self):
         cam = ScreenCapture(fps=self.fps).start(video_mode=True)
+        by_idle = False
         try:
             w, h = cam.size
             if self.scale != 1.0:
@@ -162,6 +165,17 @@ class RemoteServer:
             self._notify(f"已开始推流 {w}x{h}@{self.fps}")
 
             while not self._stop.is_set():
+                if not self._clients:
+                    # 最后一个观众走了也别马上停：App 关掉再点开、页面重载，
+                    # 老连接断开和新连接建立总有几个毫秒重叠，立刻停就会把
+                    # 新来的那位扔在一条死管线上（只收得到光标、收不到画面）。
+                    if not self._idle_at:
+                        self._idle_at = time.time()
+                    elif time.time() - self._idle_at > 3.0:
+                        by_idle = True
+                        break
+                else:
+                    self._idle_at = 0.0
                 frame = cam.get_latest_frame()
                 if frame is None:
                     time.sleep(0.002)
@@ -178,6 +192,14 @@ class RemoteServer:
             if self._enc:
                 self._enc.stop()
             cam.stop()
+            self._enc = None
+            self._idle_at = 0.0
+            with self._pipe_lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
+            if by_idle and self._clients and not self._stop.is_set():
+                # 停的这几毫秒里又有人连上来，接着开，别让新观众对着黑屏
+                self._start_pipeline()
 
     def _on_au(self, au: bytes):
         self.frames_out += 1
@@ -255,8 +277,9 @@ class RemoteServer:
 
         q: asyncio.Queue = asyncio.Queue(maxsize=2)
         self._clients[ws] = q
-        if len(self._clients) == 1:
-            self._start_pipeline()      # 有人来了才开始编码
+        # 不分「第一台」了：老连接还在收尾时新连接先到，只等 len==1 就开是
+        # 开不起来的（老连接随后 pop 还会把管线停掉）。_start_pipeline 自己是幂等的。
+        self._start_pipeline()
         self._notify(f"手机已连接（当前 {len(self._clients)} 台）")
 
         # 首包先告诉客户端画面尺寸与编码信息
@@ -290,7 +313,12 @@ class RemoteServer:
         finally:
             reader.cancel()
             self._clients.pop(ws, None)
-            if not self._clients:
+            if self._clients:
+                # 还有人看：可能刚才正好是最后一台换了台机器，管线别停，
+                # 顺手确认一下它在跑（空档里被空闲逻辑停掉就靠这一下续上）
+                self._start_pipeline()
+            else:
+                self._idle_at = time.time()
                 if self.on_input:
                     # 最后一个人走了：把可能卡在按下状态的键鼠全部松开，
                     # 否则 Ctrl 或左键会一直粘住，电脑就没法用了
@@ -298,8 +326,8 @@ class RemoteServer:
                         self.on_input({"k": "release"})
                     except Exception:
                         pass
-                # 没人看画面还继续编码纯属烧风扇，直接停掉（放线程池里 join，别堵事件循环）
-                asyncio.get_running_loop().run_in_executor(None, self._stop_pipeline)
+                # 没人看画面还继续编码纯属烧风扇，但别当场停（见 _pipeline 的
+                # 3 秒空闲退出）：这里停会把正在握手的新连接一起停掉。
             self._notify(f"手机断开（当前 {len(self._clients)} 台）")
         return ws
 

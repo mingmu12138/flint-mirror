@@ -195,9 +195,6 @@ def virtual_rect() -> tuple[int, int, int, int]:
             user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
 
 
-_EDGE_MARGIN = 26      # 离屏幕边不到这么多像素就算「顶到头」
-
-
 def cursor_pos() -> tuple[int, int] | None:
     ci = CURSORINFO()
     ci.cbSize = ctypes.sizeof(CURSORINFO)
@@ -344,6 +341,7 @@ class InputInjector:
         self._rem_x = 0.0
         self._rem_y = 0.0
         self._rem_w = 0.0
+        self._edge_hits = 0        # 连续「贴边还在往外推」的帧数，见 _wrap_cursor
         self._held_keys: set[int] = set()
         self._held_buttons: set[str] = set()
         self.modifier = {"shift": False, "ctrl": False, "alt": False, "win": False}
@@ -360,6 +358,7 @@ class InputInjector:
         self._rem_x += dx * self.speed
         self._rem_y += dy * self.speed
         mx, my = int(self._rem_x), int(self._rem_y)
+        prev = cursor_pos() if wrap else None
         if mx or my:
             self._rem_x -= mx
             self._rem_y -= my
@@ -367,26 +366,45 @@ class InputInjector:
             # 靠光标位置差读鼠标的也能收到，两条路都不断。
             _send(_mouse(MOUSEEVENTF_MOVE, mx, my))
         if wrap:
-            self._wrap_cursor()
+            self._wrap_cursor(prev, mx, my)
 
-    def _wrap_cursor(self) -> None:
-        """光标顶到屏幕边就把指针搬回屏幕中间。
+    def _wrap_cursor(self, prev: tuple[int, int] | None, mx: int, my: int) -> None:
+        """光标真被顶死在屏幕边上、还在往外推，才把它搬回屏幕中间。
 
         手机拖动区是一直发相对位移的，光标走到屏幕边就再也走不动，
         视角跟着卡死。搬到中间之后位移还能接着给，画面一直能转。
         Raw Input 的游戏（我的世界默认）只认位移、不认坐标，
         搬指针在它眼里等于什么都没发生，不会跳视角。
+
+        判据不是「离边不到 26 px」—— 那样拖快一点、光标顺着路落到边缘附近，
+        指针就凭空跳回正中，桌面上用鼠标直接抓瞎。这里改成看「这一帧到底走没走」：
+        请求了 300 px 却只挪了几十，才说明是撞墙了；而且连着两帧撞墙才搬，
+        快手甩一下收尾正好落边上不会被当成撞墙。
         """
         pos = cursor_pos()
-        if not pos:
+        if not prev or not pos:
+            self._edge_hits = 0
             return
-        x, y = pos
+        moved_x = pos[0] - prev[0]
+        moved_y = pos[1] - prev[1]
         vx, vy, vw, vh = virtual_rect()
         if vw <= 0 or vh <= 0:
+            self._edge_hits = 0
             return
-        if (x - vx < _EDGE_MARGIN or y - vy < _EDGE_MARGIN
-                or vx + vw - 1 - x < _EDGE_MARGIN or vy + vh - 1 - y < _EDGE_MARGIN):
-            user32.SetCursorPos(vx + vw // 2, vy + vh // 2)
+        # 相对位移经过系统指针加速后会变，所以「实际走的明显少于请求的」就算顶住了
+        stuck_x = mx != 0 and abs(moved_x) < max(2, abs(mx) * 0.5)
+        stuck_y = my != 0 and abs(moved_y) < max(2, abs(my) * 0.5)
+        # 光「走不动」不够，还得真站在那条边上（系统把指针卡死在边界就是差 1 个像素）
+        at_x = (mx < 0 and pos[0] <= vx + 1) or (mx > 0 and pos[0] >= vx + vw - 2)
+        at_y = (my < 0 and pos[1] <= vy + 1) or (my > 0 and pos[1] >= vy + vh - 2)
+        if not ((stuck_x and at_x) or (stuck_y and at_y)):
+            self._edge_hits = 0
+            return
+        self._edge_hits += 1
+        if self._edge_hits < 2:
+            return
+        self._edge_hits = 0
+        user32.SetCursorPos(vx + vw // 2, vy + vh // 2)
 
     def button(self, name: str, down: bool) -> None:
         pair = _BUTTONS.get(name)
