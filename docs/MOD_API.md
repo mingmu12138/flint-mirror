@@ -50,6 +50,7 @@
 | `entry` | string | 入口文件，默认 `main.py`；`kind=external` 时留空 |
 | `builtin` | bool | 内置模组用，用户装的包不要写 |
 | `minAppVersion` | string | 要求的最低燧镜版本，如 `"1.10.0"` |
+| `hidden` | bool | 写 `true` 后模组照常扫描、加载、启用，但不在模组页出现（宿主自用、从别的入口打开的功能可以这么藏） |
 | `external` | object | `kind=external` 必填，见下 |
 
 `external` 对象：

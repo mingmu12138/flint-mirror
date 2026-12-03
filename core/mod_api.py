@@ -138,6 +138,9 @@ class ModSpec:
     root: Path
     builtin: bool = False
     min_app_version: str = ""
+    # manifest 里写 "hidden": true 的模组照常扫描、加载、启用，只是不在模组页列出来
+    # （宿主自己内置、由别的入口打开的模组用这个，别让用户以为能删）
+    hidden: bool = False
     # kind=external 用
     external_path: str = ""
     external_args: List[str] = field(default_factory=list)
@@ -241,6 +244,7 @@ def parse_manifest(raw: dict, root: Path, builtin: bool = False) -> ModSpec:
         root=root,
         builtin=builtin or bool(raw.get("builtin", False)),
         min_app_version=str(raw.get("minAppVersion") or "").strip(),
+        hidden=bool(raw.get("hidden", False)),
         external_path=ext_path,
         external_args=ext_args,
     )

@@ -203,10 +203,12 @@ def main() -> int:
     (target / "art").mkdir(exist_ok=True)
 
     # 手机版 App 跟着一起走：所以主页「连接手机」弹窗里的「获取 App」
-    # 打开就是程序目录，用户不用另外去哪儿下
-    for apk in sorted(ROOT.glob("燧镜手机版_*.apk")):
-        shutil.copy2(apk, target / apk.name)
-        print(f"[OK] 附带手机版：{apk.name} ({apk.stat().st_size} 字节)")
+    # 打开就是程序目录，用户不用另外去哪儿下。只带最新那一版，旧的别跟着进包
+    apks = sorted(ROOT.glob("燧镜手机版_*.apk"), key=lambda p: p.stat().st_mtime)
+    if apks:
+        newest = apks[-1]
+        shutil.copy2(newest, target / newest.name)
+        print(f"[OK] 附带手机版：{newest.name} ({newest.stat().st_size} 字节)")
 
     # Steam 名字缓存：公开的商品名，跨机器通用。带上它，别人第一次进 Steam 库
     # 就有名字，不用干等接口一个个补（没有也能用，只是先显示 AppID）

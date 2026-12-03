@@ -645,7 +645,7 @@ class ModPage(QtWidgets.QWidget):
         self._tiles.clear()
         self._sync_seg()
 
-        runtimes = self.registry.all()
+        runtimes = [rt for rt in self.registry.all() if not rt.spec.hidden]
         if not runtimes:
             self.box.addWidget(_DropZone(self))
         elif self.view_mode == "grid":
@@ -707,8 +707,9 @@ class ModPage(QtWidgets.QWidget):
         self.seg_list.setChecked(not is_grid)
 
     def refresh_count(self) -> None:
-        total = len(self.registry.all())
-        on = sum(1 for rt in self.registry.all() if rt.running)
+        shown = [rt for rt in self.registry.all() if not rt.spec.hidden]
+        total = len(shown)
+        on = sum(1 for rt in shown if rt.running)
         self.count.setText(f"{on} / {total} 已启用" if total else "还没有模组")
 
     # ---------- 安装 ----------

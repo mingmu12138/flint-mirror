@@ -510,6 +510,11 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       <circle cx="12" cy="12" r="3.2"/>
       <path d="M12 4.2v2.4M12 17.4v2.4M4.2 12h2.4M17.4 12h2.4M6.5 6.5l1.7 1.7M15.8 15.8l1.7 1.7M17.5 6.5l-1.7 1.7M8.2 15.8l-1.7 1.7"/>
     </svg>设置</button>
+  <button id="navYj" data-remote="1">
+    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round">
+      <rect x="3" y="5" width="18" height="12" rx="2.4"/>
+      <line x1="8" y1="20" x2="16" y2="20"/>
+    </svg>遥控</button>
 </nav>
 
 <script>
@@ -647,6 +652,21 @@ function gotoPage(i){
 document.querySelectorAll(".nav button").forEach(function(b){
   b.onclick = function(){ gotoPage(+b.dataset.p); };
 });
+/* 「遥控」那一格不是分页，是把远镜画面盖上来（手机 App 内嵌，不换页面） */
+var yjBtn = document.getElementById("navYj");
+if(yjBtn){
+  yjBtn.onclick = function(){
+    try {
+      if(window.FlintNative && window.FlintNative.startYuanJing){
+        window.FlintNative.startYuanJing("");
+        return;
+      }
+      alert("遥控要在燧镜手机版里点。电脑浏览器打开这页没有这个功能。");
+    } catch(e) {
+      alert("遥控要在燧镜手机版里点。");
+    }
+  };
+}
 
 /* ---------- 状态 ---------- */
 function bar(b, v, warn){

@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.14.2"
+APP_VERSION = "v1.14.3"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1646,6 +1646,37 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-03 · v1.14.3",
+        [
+            "新：主页重排。分辨率卡收窄变矮，连接手机 / 文件互传 / 手机投屏 / 远镜 四个入口从竖排改成 2×2 一坨，"
+            "用的是跟监控卡同一套液态玻璃底；CPU / 内存 / 显卡 / 显卡温度 恢复整排四个，一眼扫完",
+            "新：远镜带了手机摇杆。手机上看电脑画面时点「摇杆」，左下起一个虚拟摇杆，八向按 WASD，"
+            "也能一根指头切成鼠标（FPS 转视角）；右边浮着一组按键，长按就是一直按住、松手才弹起。"
+            "「编辑」打开后，按键和摇杆都能拖位置，点一下换绑哪个键、也能删掉或新加一个；"
+            "FPS / 动作 / 赛车三套预设，配置存手机里，重连不用重调",
+            "新：远镜并进燧镜。主页「手机投屏」旁边多一格「远镜」，点开它自己启用模组、把面板弹出来；"
+            "面板里点「启用远镜」才真开端口，二维码拿「燧镜手机版」扫一下，手机就是你眼前这台电脑的屏幕，"
+            "鼠标键盘从手机那边直接点回来。关面板、停模组、退软件都收干净，不常驻端口",
+            "新：远镜作为内置模组随包走，不用另外装 .sjmod；它只在主页占一格，不再出现在模组页，"
+            "免得被当成能停用、能卸载的普通模组",
+            "新：手机端一个 App 干两件事 —— 连接页多了「看电脑屏幕（远镜）」，原来的扫码按钮两种码都认："
+            "flint:// 还是连燧镜，https://电脑:端口/c/码 直接进远镜并把整条链接记住，下次点开就进",
+            "改：编码不再写死 NVENC。按机器依次试 NVENC / QSV / AMF / MediaFoundation，都没有就退 libx264 软件编码，"
+            "核显本、A 卡本也能出画面（软件编码吃 CPU，帧率会低一档）；ffmpeg 只认燧镜自带那份，"
+            "不看谁把路径装在哪",
+            "修：远镜模组装到用户目录（文档\\燧镜\\mods），不再往安装目录里塞；aiohttp、cryptography、dxcam、segno 全带在包里，"
+            "宿主没收的标准库也补齐，别人的机器不用先装 Python",
+            "修：冻结后的 exe 里 aiohttp 一 import 就缺 aiohappyeyeballs，别的电脑第一下点「启用远镜」直接报"
+            "ModuleNotFoundError；依赖补进模组自带的 pylibs，重打后在冻结版 exe 里实测四个依赖全部导入成功、"
+            "服务起得来、带 App 头能取到画面",
+            "修：启用远镜不再弹 ffmpeg 的黑控制台。编码器探测和推流两处起 ffmpeg 都改成无窗口启动，"
+            "连手机时桌面上不会再多出那个标题是 ffmpeg 路径的黑框",
+            "新：手机端远镜直接嵌在燧镜页面里。不是两个界面来回按返回：扫一下或点导航里的「遥控」，"
+            "电脑画面就盖在当前页上，左上「✕ 遥控」收起、右上「⚙」换电脑，收起后原页面还在原处",
+            "改：远镜只认一个码。二维码就是入口，扫一下直接进去，四位码缩成小字「备用码」，只在手填地址时用",
+        ],
+    ),
     (
         "2026-11-30 · v1.14.1",
         [
@@ -4387,6 +4418,16 @@ def _tile_pixmap(kind: str, color: str = "#20ffe0", size: int = 26) -> QtGui.QPi
         p.drawRoundedRect(QtCore.QRectF(half + 1, half - 12, 18, 22), 3, 3)
         p.drawLine(QtCore.QPointF(half - 6, half - 1), QtCore.QPointF(half - 1, half - 1))
         p.drawLine(QtCore.QPointF(half - 1, half - 1), QtCore.QPointF(half - 4, half - 4))
+    if kind == "far":
+        # 一块横屏 + 屏上一只眼：从手机那头看这台电脑
+        p.drawRoundedRect(QtCore.QRectF(half - 17, half - 12, 34, 24), 3.6, 3.6)
+        pen.setWidthF(2.4)
+        p.setPen(pen)
+        p.drawArc(QtCore.QRectF(half - 9, half - 6, 18, 12), 0 * 16, 180 * 16)
+        p.drawArc(QtCore.QRectF(half - 9, half - 6, 18, 12), 180 * 16, 180 * 16)
+        p.setBrush(QtGui.QColor(color))
+        p.drawEllipse(QtCore.QPointF(half, half), 2.8, 2.8)
+        p.setBrush(Qt.NoBrush)
     if kind == "clip":
         # 一块板 + 顶部夹子 + 两条内容线
         p.drawRoundedRect(QtCore.QRectF(half - 15, half - 11, 30, 27), 5, 5)
@@ -4449,6 +4490,43 @@ class ToolTile(QtWidgets.QFrame):
                 % _fg1_color()
             )
             lay.addWidget(self.caption)
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(ev)
+
+
+class ToolCard(QtWidgets.QFrame):
+    """主页上的玻璃小卡：和 CPU / 内存 / 显卡那排一个壳子，图标在上、名字在下。"""
+
+    clicked = Signal()
+
+    def __init__(
+        self, title: str, kind: str, tip: str = "", w: int = 112, h: int = 74, parent=None
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("StatCard")
+        self.setFixedSize(w, h)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setToolTip(tip)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(6, 8, 6, 7)
+        lay.setSpacing(3)
+        self._kind = kind
+        self.icon = QtWidgets.QLabel()
+        self.icon.setStyleSheet("background:transparent;border:none;")
+        self.icon.setAlignment(Qt.AlignCenter)
+        self.icon.setPixmap(_tile_pixmap(kind, color=_accent_color(), size=h * 0.34))
+        lay.addWidget(self.icon, 1)
+        self.caption = QtWidgets.QLabel(title)
+        self.caption.setAlignment(Qt.AlignCenter)
+        self.caption.setStyleSheet(
+            "background:transparent;border:none;color:%s;font-size:11.5px;font-weight:600;"
+            % _fg1_color()
+        )
+        lay.addWidget(self.caption)
 
     def mouseReleaseEvent(self, ev) -> None:
         if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
@@ -14787,7 +14865,7 @@ class MainWindow(QtWidgets.QWidget):
         # 「回到原生」放这一行右端：它说的就是“现在这个分辨率”的状态
         self.restore_btn = QtWidgets.QPushButton("回到原生")
         self.restore_btn.setObjectName("Native")
-        self.restore_btn.setMinimumHeight(32)
+        self.restore_btn.setMinimumHeight(28)
         self.restore_btn.setToolTip("一键回到你这块屏幕的原生分辨率和原生比例")
         self.restore_btn.clicked.connect(self.restore_native)
         line1.addWidget(self.restore_btn, 0, Qt.AlignVCenter)
@@ -14827,7 +14905,7 @@ class MainWindow(QtWidgets.QWidget):
         # 低频操作收进「⋯」：这几个一年也用不了几次，不该各占一行
         self.more_btn = QtWidgets.QPushButton("···")
         self.more_btn.setObjectName("Mini")
-        self.more_btn.setFixedSize(40, 40)
+        self.more_btn.setFixedSize(34, 34)
         self.more_btn.setToolTip("以当前为原生 / 自定义分辨率 / 刷新档位列表")
         self.more_btn.clicked.connect(self._show_more_menu)
         self.more_menu = QtWidgets.QMenu(self)
@@ -14915,8 +14993,7 @@ class MainWindow(QtWidgets.QWidget):
         self.screen_row.setVisible(False)
         cl.addWidget(self.screen_row)
 
-        # 分辨率卡占左边，右边竖着排两个方块：剪贴板 / 文件互传
-        # 外面得包一层固定高度的壳，不然这两个方块会把整行撑高、把分辨率卡拉散
+        # 分辨率卡占左边，右边一坨 2×2 的玻璃小卡：连接手机 / 文件互传 / 手机投屏 / 远镜
         res_host = QtWidgets.QWidget()
         res_host.setSizePolicy(
             QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
@@ -14926,12 +15003,9 @@ class MainWindow(QtWidgets.QWidget):
         res_row.setSpacing(10)
         res_row.addWidget(card, 1, Qt.AlignTop)
 
-        tile_col = QtWidgets.QVBoxLayout()
-        tile_col.setContentsMargins(0, 0, 0, 0)
-        tile_col.setSpacing(8)
-        self.tile_clip = ToolTile(
+        self.tile_clip = ToolCard(
             "连接手机", "phone",
-            "点开：二维码和配对码一起给，手机用「燧镜手机版」扫或输码就连上", size=72
+            "点开：二维码和配对码一起给，手机用「燧镜手机版」扫或输码就连上",
         )
         self.tile_clip.clicked.connect(self.open_clip_from_home)
         # 右上角一个小点：青色实心=手机连着，灰色空心=没连
@@ -14939,26 +15013,40 @@ class MainWindow(QtWidgets.QWidget):
         self.link_dot.setFixedSize(9, 9)
         self.link_dot.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.link_dot.setStyleSheet(self._link_dot_qss(False))
-        self.link_dot.move(self.tile_clip.width() - 14, 5)
+        self.link_dot.move(self.tile_clip.width() - 14, 6)
         QTimer.singleShot(0, self._wire_link_dot)
-        tile_col.addWidget(self.tile_clip)
-        self.tile_files = ToolTile(
-            "文件互传", "share", "把要传的文件丢进「分享」文件夹，手机就能下载；手机传上来的进「收到」", size=72
+
+        self.tile_files = ToolCard(
+            "文件互传", "share",
+            "把要传的文件丢进「分享」文件夹，手机就能下载；手机传上来的进「收到」",
         )
         self.tile_files.clicked.connect(self.open_share_dialog)
-        tile_col.addWidget(self.tile_files)
-        self.tile_cast = ToolTile(
+
+        self.tile_cast = ToolCard(
             "手机投屏", "cast",
             "把手机画面搬到电脑，鼠标键盘直接反控；包内自带 scrcpy，手机不用装 App",
-            size=72,
         )
         self.tile_cast.clicked.connect(self.open_scrcpy_dialog)
-        # 投屏不进上面那列，落到监控卡这一行的最右，正好接在「文件互传」下头
-        res_row.addLayout(tile_col, 0)
-        res_row.setAlignment(tile_col, Qt.AlignTop)
+
+        self.tile_yj = ToolCard(
+            "远镜", "far",
+            "手机看这台电脑的屏幕：点开自动启用，出二维码给「燧镜手机版」扫，扫完就是你现在看见的画面",
+        )
+        self.tile_yj.clicked.connect(self.open_yuanjing_from_home)
+
+        tiles = QtWidgets.QGridLayout()
+        tiles.setContentsMargins(0, 0, 0, 0)
+        tiles.setHorizontalSpacing(8)
+        tiles.setVerticalSpacing(8)
+        tiles.addWidget(self.tile_clip, 0, 0)
+        tiles.addWidget(self.tile_files, 0, 1)
+        tiles.addWidget(self.tile_cast, 1, 0)
+        tiles.addWidget(self.tile_yj, 1, 1)
+        res_row.addLayout(tiles, 0)
+        res_row.setAlignment(tiles, Qt.AlignTop)
         root.addWidget(res_host)
 
-        # 系统监控（CPU / 内存 / 显卡 / 显卡温度）
+        # 系统监控（CPU / 内存 / 显卡 / 显卡温度）：整排铺满，方块都挪到上面那坨里了
         mon_row = QtWidgets.QHBoxLayout()
         mon_row.setSpacing(10)
         self.stat_widgets = {}
@@ -14989,7 +15077,6 @@ class MainWindow(QtWidgets.QWidget):
             mon_row.addWidget(box_card, 1)
             self.stat_widgets[key] = (val, bar)
             self.stat_cards[key] = box_card
-        mon_row.addWidget(self.tile_cast, 0, Qt.AlignTop)
         root.addLayout(mon_row)
 
         # 这台机器：硬件规格（默认收起，展开才读）
@@ -16547,6 +16634,35 @@ class MainWindow(QtWidgets.QWidget):
     def open_clip_from_home(self) -> None:
         """主页那个「剪贴板」方块：借工具卡里的二维码弹窗。"""
         self.tools_card.open_clip()
+
+    # ---------------------------------------------------------------- 远镜
+    # 主页「远镜」方块：模组还没启用就先启用，再把自己的界面页弹出来。
+    # 界面页里那个「启用远镜」按钮才真的开端口，所以进来不会偷偷占端口。
+    YJ_MOD_ID = "com.flint.yuanjing"
+    YJ_PAGE_KEY = "flint_yuanjing"
+
+    def open_yuanjing_from_home(self) -> None:
+        view = getattr(self, "mod_view", None)
+        reg = getattr(view, "registry", None)
+        if reg is None:
+            self.toast("模组页还没起来，去「模组」页点远镜", False)
+            return
+        rt = reg.get(self.YJ_MOD_ID)
+        if rt is None:
+            self.toast("没找到远镜模组：把「远镜.sjmod」拖进模组页装上再点", False)
+            return
+        if not rt.running and not reg.enable(self.YJ_MOD_ID):
+            self.toast("远镜启用失败，看 logs\\mods.log", False)
+            try:
+                view.refresh_count()
+                view.reload()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if not view.pages_for(self.YJ_MOD_ID):
+            self.toast("远镜模组起来了，但界面页没注册上，看 logs\\mods.log", False)
+            return
+        view.open_page(self.YJ_MOD_ID, self.YJ_PAGE_KEY)
 
     # ---------------------------------------------------------------- 投屏
     # 进程必须挂在主窗口身上：挂在对话框上，对话框一销毁 Qt 就会在
@@ -20425,6 +20541,55 @@ def run(show_panel: bool = True) -> int:
             QTimer.singleShot(700, _grab_page_now)
 
         QTimer.singleShot(1200, _grab_page)
+
+    # 自检：启用指定模组，把导入结果和模组日志抄到 logs\mod_check.txt
+    # 用法：燧镜.exe --mod-check com.flint.yuanjing [停留秒数]
+    mc_id = ""
+    mc_hold = 12
+    if "--mod-check" in sys.argv:
+        i = sys.argv.index("--mod-check")
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("-"):
+            mc_id = sys.argv[i + 1]
+        if i + 2 < len(sys.argv) and sys.argv[i + 2].isdigit():
+            mc_hold = int(sys.argv[i + 2])
+
+    if mc_id:
+
+        def _mod_check_now():
+            out = [f"mod-check {mc_id} @ {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+            try:
+                reg = win.mod_view.registry
+                rt = reg.get(mc_id)
+                out.append(f"扫描到：{'有' if rt is not None else '没有'}")
+                ok = reg.enable(mc_id)
+                out.append(f"enable：{'成功' if ok else '失败'}")
+                pages = [k for k, _b in win.mod_view.pages_for(mc_id)]
+                out.append("界面页：" + ("、".join(pages) if pages else "（无）"))
+                if rt is not None:
+                    out.append(f"运行中：{bool(rt.running)}　状态：{rt.status}")
+            except Exception as exc:  # noqa: BLE001
+                out.append(f"异常：{type(exc).__name__}: {exc}")
+            try:
+                base = Path(sys.executable).parent / "logs"
+                mlog = base / "mods.log"
+                if mlog.exists():
+                    tail = mlog.read_text(encoding="utf-8", errors="ignore").splitlines()[-16:]
+                    out.append("--- mods.log 末尾 ---")
+                    out.append("\n".join(tail))
+                (base / "mod_check.txt").write_text("\n".join(out), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _mod_check_exit():
+            try:
+                win.mod_view.registry.disable(mc_id)
+            except Exception:  # noqa: BLE001
+                pass
+            app.exit(0)
+            os._exit(0)
+
+        QTimer.singleShot(1600, _mod_check_now)
+        QTimer.singleShot(1600 + mc_hold * 1000, _mod_check_exit)
 
     # 自检截图：设置页（第二个参数可选：第几个分类，0 开始）
     st_shot = None
