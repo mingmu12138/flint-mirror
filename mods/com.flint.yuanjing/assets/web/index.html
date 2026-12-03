@@ -93,6 +93,37 @@
   #stick .d3 { left: 6px; top: 50%; transform: translateY(-50%); }
   #stick .d4 { right: 6px; top: 50%; transform: translateY(-50%); }
 
+  /* 鼠标拖动区：摇杆切到「鼠标」时顶替圆盘，手指在框里拖多远就走多远，到边框为止 */
+  #mpad {
+    position: absolute; width: 208px; height: 188px; border-radius: 22px; display: none;
+    left: 16px; bottom: calc(20px + env(safe-area-inset-bottom, 0));
+    background: linear-gradient(160deg, rgba(255,255,255,.12), rgba(255,255,255,.03));
+    border: 1px dashed rgba(160,215,255,.45);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 8px 22px rgba(0,0,0,.35);
+    backdrop-filter: blur(10px) saturate(1.15);
+    touch-action: none;
+  }
+  #mpad.on { display: block; }
+  #mpad .mhint {
+    position: absolute; left: 50%; bottom: 7px; transform: translateX(-50%);
+    font-size: 11px; color: rgba(255,255,255,.55); white-space: nowrap; pointer-events: none;
+  }
+  #mpad .mring {
+    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+    border-radius: 50%; border: 1px dashed rgba(255,255,255,.22); pointer-events: none;
+  }
+  #mdot {
+    position: absolute; width: 22px; height: 22px; border-radius: 50%;
+    left: 50%; top: 50%; margin: -11px 0 0 -11px;
+    background: radial-gradient(circle at 35% 28%, rgba(190,230,255,.8), rgba(110,190,255,.35));
+    border: 1px solid rgba(220,240,255,.9);
+    box-shadow: 0 0 12px rgba(120,200,255,.5);
+    transition: transform .1s ease-out; pointer-events: none;
+  }
+  #mpad.act { border-style: solid; border-color: rgba(180,225,255,.85); }
+  #mpad.act #mdot { transition: none; }
+  #mpad.limit { border-color: rgba(255,190,120,.95); }
+
   .pbtn {
     position: absolute; display: flex; align-items: center; justify-content: center;
     border-radius: 18px; font-size: 13px; color: #eef4ff; letter-spacing: .5px;
@@ -108,7 +139,7 @@
     box-shadow: inset 0 1px 10px rgba(0,0,0,.3), 0 0 0 1px rgba(160,215,255,.35);
     transform: scale(.95);
   }
-  #pad.edit .pbtn, #pad.edit #stick {
+  #pad.edit .pbtn, #pad.edit #stick, #pad.edit #mpad {
     outline: 1px dashed rgba(150,220,255,.8); outline-offset: 2px;
   }
 
@@ -170,6 +201,11 @@
     <span class="dir d1">W</span><span class="dir d2">S</span>
     <span class="dir d3">A</span><span class="dir d4">D</span>
     <div id="knob"></div>
+  </div>
+  <div id="mpad">
+    <div class="mring"></div>
+    <div id="mdot"></div>
+    <span class="mhint">在框里拖动转视角</span>
   </div>
   <div id="pads"></div>
   <div id="padtop">
@@ -680,6 +716,8 @@
   const padEl = document.getElementById("pad");
   const stickEl = document.getElementById("stick");
   const knobEl = document.getElementById("knob");
+  const mpadEl = document.getElementById("mpad");
+  const mdotEl = document.getElementById("mdot");
   const padsEl = document.getElementById("pads");
   const bPad = document.getElementById("bPad");
   const sheetEl = document.getElementById("padsheet");
@@ -772,6 +810,12 @@
     stickEl.style.left = (padState.stick.x * 100) + "%";
     stickEl.style.top = (padState.stick.y * 100) + "%";
     stickEl.style.bottom = "auto";
+    const mOn = padState.mode === "mouse";
+    stickEl.style.display = mOn ? "none" : "";
+    mpadEl.classList.toggle("on", mOn);
+    mpadEl.style.left = (padState.stick.x * 100) + "%";
+    mpadEl.style.top = (padState.stick.y * 100) + "%";
+    mpadEl.style.bottom = "auto";
     pPreset.textContent = padState.preset.toUpperCase();
     pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
   }
@@ -894,6 +938,81 @@
   stickEl.addEventListener("pointerup", stickUp);
   stickEl.addEventListener("pointercancel", stickUp);
 
+  // 鼠标拖动区：手指在框里走多远，光标就走多远（乘一个灵敏度），
+  // 走到边框就不再走，抬手重来。这样一下一下拖也不会把光标顶到屏幕边上，
+  // 玩我的世界这种靠鼠标位移转视角的游戏才转得过来。
+  const MGAIN = 3.0;
+  let mPid = null, mSX = 0, mSY = 0, mDotX = 0, mDotY = 0, mAccX = 0, mAccY = 0, mRaf = 0;
+
+  function mpadFlush() {
+    mRaf = 0;
+    const x = mAccX, y = mAccY;
+    mAccX = mAccY = 0;
+    if (x || y) sendInput({ k: "rel", dx: x, dy: y, wrap: 1 });
+  }
+
+  function mpadReset() {
+    mAccX = mAccY = 0;
+    if (mRaf) { cancelAnimationFrame(mRaf); mRaf = 0; }
+    mDotX = mDotY = 0;
+    mpadEl.classList.remove("act", "limit");
+    mdotEl.style.transform = "translate(0,0)";
+  }
+
+  function mpadMove(e) {
+    const r = mpadEl.getBoundingClientRect();
+    const limX = Math.max(10, r.width / 2 - 16);
+    const limY = Math.max(10, r.height / 2 - 16);
+    let dx = e.clientX - mSX, dy = e.clientY - mSY;
+    const cx = Math.max(-limX, Math.min(limX, dx));
+    const cy = Math.max(-limY, Math.min(limY, dy));
+    mpadEl.classList.toggle("limit", Math.abs(dx) > limX - 0.5 || Math.abs(dy) > limY - 0.5);
+    const stepX = cx - mDotX, stepY = cy - mDotY;
+    mDotX = cx; mDotY = cy;
+    mdotEl.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;
+    if (stepX || stepY) {
+      mAccX += stepX * MGAIN;
+      mAccY += stepY * MGAIN;
+      if (!mRaf) mRaf = requestAnimationFrame(mpadFlush);
+    }
+  }
+
+  mpadEl.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    mPid = e.pointerId;
+    try { mpadEl.setPointerCapture(mPid); } catch (_) {}
+    if (padEditOn) {
+      mpadEl._x0 = padState.stick.x; mpadEl._y0 = padState.stick.y;
+      mpadEl._sx = e.clientX; mpadEl._sy = e.clientY;
+      return;
+    }
+    mSX = e.clientX; mSY = e.clientY;
+    mDotX = mDotY = 0;
+    mpadEl.classList.add("act");
+    mdotEl.style.transform = "translate(0,0)";
+  });
+  mpadEl.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== mPid) return;
+    if (padEditOn) {
+      const dx = e.clientX - mpadEl._sx, dy = e.clientY - mpadEl._sy;
+      padState.stick.x = Math.min(0.62, Math.max(0.01, mpadEl._x0 + dx / innerWidth));
+      padState.stick.y = Math.min(0.78, Math.max(0.05, mpadEl._y0 + dy / innerHeight));
+      mpadEl.style.left = (padState.stick.x * 100) + "%";
+      mpadEl.style.top = (padState.stick.y * 100) + "%";
+      return;
+    }
+    mpadMove(e);
+  });
+  const mpadUp = (e) => {
+    if (e.pointerId !== mPid) return;
+    mPid = null;
+    if (padEditOn) { savePad(); return; }
+    mpadFlush();
+    mpadReset();
+  };
+  mpadEl.addEventListener("pointerup", mpadUp);
+  mpadEl.addEventListener("pointercancel", mpadUp);
+
   // 绑键面板
   let sheetTarget = null;
   function openSheet(b) {
@@ -938,6 +1057,7 @@
   pModeBtn.onclick = () => {
     padState.mode = padState.mode === "mouse" ? "wasd" : "mouse";
     savePad(); renderPad();
+    stickRelease(); mpadReset();
     pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
   };
 
@@ -964,13 +1084,14 @@
     padEl.classList.remove("on");
     bPad.classList.remove("on");
     stickRelease();
+    mpadReset();
     releaseAll();
   };
   bPad.onclick = () => {
     const on = !padEl.classList.contains("on");
     padEl.classList.toggle("on", on);
     bPad.classList.toggle("on", on);
-    if (!on) { stickRelease(); releaseAll(); }
+    if (!on) { stickRelease(); mpadReset(); releaseAll(); }
     else renderPad();
   };
 

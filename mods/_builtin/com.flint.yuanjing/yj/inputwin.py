@@ -189,6 +189,23 @@ def screen_size() -> tuple[int, int]:
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
+def virtual_rect() -> tuple[int, int, int, int]:
+    """所有显示器拼起来的桌面范围 (x, y, w, h)。单屏时就是 (0, 0, 主屏宽, 主屏高)。"""
+    return (user32.GetSystemMetrics(76), user32.GetSystemMetrics(77),
+            user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
+
+
+_EDGE_MARGIN = 26      # 离屏幕边不到这么多像素就算「顶到头」
+
+
+def cursor_pos() -> tuple[int, int] | None:
+    ci = CURSORINFO()
+    ci.cbSize = ctypes.sizeof(CURSORINFO)
+    if not user32.GetCursorInfo(ctypes.byref(ci)):
+        return None
+    return int(ci.ptScreenPos.x), int(ci.ptScreenPos.y)
+
+
 def cursor_info():
     """返回 {x, y, vis, hid}（x/y 为 0..1 归一化）。拿不到返回 None。"""
     ci = CURSORINFO()
@@ -339,14 +356,37 @@ class InputInjector:
         self._rem_x = self._rem_y = 0.0
         user32.SetCursorPos(x, y)
 
-    def move_rel(self, dx: float, dy: float) -> None:
+    def move_rel(self, dx: float, dy: float, wrap: bool = False) -> None:
         self._rem_x += dx * self.speed
         self._rem_y += dy * self.speed
         mx, my = int(self._rem_x), int(self._rem_y)
         if mx or my:
             self._rem_x -= mx
             self._rem_y -= my
+            # 用相对移动（不是 SetCursorPos）：游戏走 Raw Input 时也能收到位移，
+            # 靠光标位置差读鼠标的也能收到，两条路都不断。
             _send(_mouse(MOUSEEVENTF_MOVE, mx, my))
+        if wrap:
+            self._wrap_cursor()
+
+    def _wrap_cursor(self) -> None:
+        """光标顶到屏幕边就把指针搬回屏幕中间。
+
+        手机拖动区是一直发相对位移的，光标走到屏幕边就再也走不动，
+        视角跟着卡死。搬到中间之后位移还能接着给，画面一直能转。
+        Raw Input 的游戏（我的世界默认）只认位移、不认坐标，
+        搬指针在它眼里等于什么都没发生，不会跳视角。
+        """
+        pos = cursor_pos()
+        if not pos:
+            return
+        x, y = pos
+        vx, vy, vw, vh = virtual_rect()
+        if vw <= 0 or vh <= 0:
+            return
+        if (x - vx < _EDGE_MARGIN or y - vy < _EDGE_MARGIN
+                or vx + vw - 1 - x < _EDGE_MARGIN or vy + vh - 1 - y < _EDGE_MARGIN):
+            user32.SetCursorPos(vx + vw // 2, vy + vh // 2)
 
     def button(self, name: str, down: bool) -> None:
         pair = _BUTTONS.get(name)
@@ -479,7 +519,7 @@ class InputInjector:
         if k == "m":
             self.move_abs(msg.get("x", 0), msg.get("y", 0))
         elif k in ("mm", "rel"):
-            self.move_rel(msg.get("dx", 0), msg.get("dy", 0))
+            self.move_rel(msg.get("dx", 0), msg.get("dy", 0), bool(msg.get("wrap")))
         elif k in ("d", "u", "c"):
             name = str(msg.get("b", "l"))[:1]
             if k == "c":
