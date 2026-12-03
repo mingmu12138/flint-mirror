@@ -600,6 +600,11 @@ class ModRuntime:
         self._proc: Optional[subprocess.Popen] = None
 
     # ---------- 包模组 ----------
+    @property
+    def module(self) -> Any:
+        """加载进来的模组模块本身。宿主偶尔要问一句状态（比如远镜给手机递地址）。"""
+        return self._module
+
     def _import_entry(self) -> Any:
         path = self.spec.root / self.spec.entry
         name = f"sjmod_{self.spec.id.replace('.', '_')}"

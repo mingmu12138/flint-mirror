@@ -1,0 +1,1020 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>远镜</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #screen { display: block; background: #000; touch-action: none; }
+
+  #hud {
+    position: fixed; left: 0; right: 0; bottom: env(safe-area-inset-bottom, 0); padding: 6px 10px;
+    font: 12px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    color: #9ee6b8; background: rgba(0,0,0,.55); display: none; white-space: pre; pointer-events: none;
+  }
+
+  #cover {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 14px; color: #d6d6d6; background: #050505;
+    font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; text-align: center;
+    padding: 24px;
+  }
+  #cover h1 { font-size: 22px; font-weight: 600; color: #fff; letter-spacing: 2px; }
+  #cover .hint { color: #8a8a8a; font-size: 13px; }
+  #codebox { display: flex; gap: 8px; margin-top: 6px; }
+  #code {
+    width: 140px; height: 48px; font-size: 24px; letter-spacing: 6px; text-align: center;
+    border-radius: 10px; border: 1px solid #333; background: #111; color: #fff; outline: none;
+  }
+  #go { height: 48px; padding: 0 18px; border-radius: 10px; border: 0; background: #2b7a4b; color: #fff; font-size: 15px; }
+  .err { color: #ff7b7b; font-size: 13px; }
+
+  #bar {
+    position: fixed; right: 10px; bottom: calc(18px + env(safe-area-inset-bottom, 0));
+    display: none; gap: 8px; z-index: 10;
+  }
+  #bar button {
+    height: 40px; min-width: 60px; padding: 0 12px; border-radius: 20px; font-size: 13px;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(18,18,18,.78); color: #d8d8d8;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  #bar button.on { background: #2b7a4b; border-color: #2b7a4b; color: #fff; }
+  #kbd {
+    position: fixed; left: -9999px; top: 0; width: 1px; height: 1px;
+    opacity: 0; border: 0; background: transparent; color: transparent;
+  }
+  #cur {
+    position: fixed; left: 0; top: 0;
+    pointer-events: none; display: none; z-index: 6;
+    filter: drop-shadow(0 0 2px rgba(0,0,0,.9));
+  }
+  #cur img { display: block; image-rendering: auto; }
+  #drag {
+    position: fixed; left: 50%; top: 14px; transform: translateX(-50%);
+    padding: 4px 10px; border-radius: 12px; font-size: 12px; display: none;
+    background: rgba(43,122,75,.85); color: #fff; z-index: 7; pointer-events: none;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  /* ---------- 摇杆（虚拟手柄）---------- */
+  #pad { position: fixed; inset: 0; z-index: 5; display: none; }
+  #pad.on { display: block; }
+  #pad, #pad * { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+
+  #stick {
+    position: absolute; width: 138px; height: 138px; border-radius: 50%;
+    left: 16px; bottom: calc(20px + env(safe-area-inset-bottom, 0));
+    background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.22),
+                rgba(255,255,255,.06) 58%, rgba(255,255,255,.02));
+    border: 1px solid rgba(255,255,255,.22);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.34), 0 8px 22px rgba(0,0,0,.35);
+    backdrop-filter: blur(10px) saturate(1.15);
+    touch-action: none;
+  }
+  #knob {
+    position: absolute; width: 60px; height: 60px; border-radius: 50%;
+    left: 50%; top: 50%; margin: -30px 0 0 -30px;
+    background: radial-gradient(circle at 35% 28%, rgba(255,255,255,.58),
+                rgba(255,255,255,.16) 60%, rgba(255,255,255,.06));
+    border: 1px solid rgba(255,255,255,.48);
+    box-shadow: 0 4px 14px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.62);
+    transition: transform .12s ease-out;
+  }
+  #stick.act #knob { transition: none; }
+  #stick .dir {
+    position: absolute; font-size: 10px; color: rgba(255,255,255,.5);
+  }
+  #stick .d1 { left: 50%; top: 6px; transform: translateX(-50%); }
+  #stick .d2 { left: 50%; bottom: 6px; transform: translateX(-50%); }
+  #stick .d3 { left: 6px; top: 50%; transform: translateY(-50%); }
+  #stick .d4 { right: 6px; top: 50%; transform: translateY(-50%); }
+
+  .pbtn {
+    position: absolute; display: flex; align-items: center; justify-content: center;
+    border-radius: 18px; font-size: 13px; color: #eef4ff; letter-spacing: .5px;
+    background: radial-gradient(circle at 30% 24%, rgba(255,255,255,.24),
+                rgba(255,255,255,.07) 60%, rgba(255,255,255,.03));
+    border: 1px solid rgba(255,255,255,.26);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 6px 18px rgba(0,0,0,.32);
+    backdrop-filter: blur(10px) saturate(1.15);
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .pbtn.press {
+    background: rgba(120,200,255,.30); border-color: rgba(180,225,255,.85);
+    box-shadow: inset 0 1px 10px rgba(0,0,0,.3), 0 0 0 1px rgba(160,215,255,.35);
+    transform: scale(.95);
+  }
+  #pad.edit .pbtn, #pad.edit #stick {
+    outline: 1px dashed rgba(150,220,255,.8); outline-offset: 2px;
+  }
+
+  #padtop {
+    position: fixed; left: 12px; top: calc(10px + env(safe-area-inset-top, 0));
+    display: flex; gap: 6px; z-index: 8;
+  }
+  #padtop button {
+    height: 32px; padding: 0 11px; border-radius: 16px; font-size: 12px; color: #dfe8ff;
+    border: 1px solid rgba(255,255,255,.2); background: rgba(14,18,26,.62);
+    backdrop-filter: blur(10px);
+  }
+  #padtop button.on { background: rgba(70,150,235,.55); border-color: rgba(160,210,255,.7); }
+
+  #padsheet {
+    position: fixed; inset: 0; z-index: 9; display: none;
+    background: rgba(3,6,10,.5); backdrop-filter: blur(6px);
+  }
+  #padsheet.on { display: flex; align-items: center; justify-content: center; }
+  #padsheet .box {
+    width: min(92vw, 440px); max-height: 80vh; overflow: auto; padding: 16px; border-radius: 20px;
+    background: linear-gradient(160deg, rgba(255,255,255,.15), rgba(255,255,255,.06));
+    border: 1px solid rgba(255,255,255,.22); color: #e8eefb; font-size: 13px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.35);
+  }
+  #padsheet h3 { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+  #keygrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  #keygrid button {
+    height: 44px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  #keygrid button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
+  #padsheet .row { display: flex; gap: 8px; margin-top: 12px; }
+  #padsheet .row input {
+    flex: 1; height: 40px; border-radius: 12px; text-align: center; font-size: 14px;
+    color: #fff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18); outline: none;
+  }
+  #padsheet .row button {
+    height: 40px; padding: 0 14px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  #padsheet .row button.del { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="screen"></canvas></div>
+<div id="hud"></div>
+<div id="cur">
+  <img id="curImg" alt="" style="display:none">
+  <svg id="curSvg" viewBox="0 0 24 24" width="26" height="26" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3 2 L3 17 L7 13.2 L9.6 19 L12.2 17.8 L9.7 12.2 L15 12.2 Z"
+          fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="miter"/>
+  </svg>
+</div>
+<div id="drag">拖拽中</div>
+
+<div id="pad">
+  <div id="stick">
+    <span class="dir d1">W</span><span class="dir d2">S</span>
+    <span class="dir d3">A</span><span class="dir d4">D</span>
+    <div id="knob"></div>
+  </div>
+  <div id="pads"></div>
+  <div id="padtop">
+    <button id="pEdit">编辑</button>
+    <button id="pPreset">FPS</button>
+    <button id="pAdd">＋</button>
+    <button id="pClose">收</button>
+  </div>
+  <div id="padsheet">
+    <div class="box">
+      <h3>这个键绑成什么</h3>
+      <div id="keygrid"></div>
+      <div class="row">
+        <input id="keyFree" maxlength="1" placeholder="单个字符" autocomplete="off">
+        <button id="keyOk">用这个</button>
+      </div>
+      <div class="row">
+        <button id="pMode">摇杆：WASD</button>
+        <button id="pDel" class="del">删掉这个键</button>
+        <button id="pDone">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="bar">
+  <button id="bPad">摇杆</button>
+  <button id="bMode">触控板</button>
+  <button id="bFlip">横屏</button>
+  <button id="bKbd">键盘</button>
+  <button id="bHud">≡</button>
+</div>
+<textarea id="kbd" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+
+<div id="cover">
+  <h1>远 镜</h1>
+  <div id="msg" class="hint">正在连接…</div>
+  <div id="codebox" style="display:none">
+    <input id="code" inputmode="numeric" maxlength="4" placeholder="4 位码" autocomplete="off">
+    <button id="go">连接</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("screen");
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  const hud = document.getElementById("hud");
+  const cover = document.getElementById("cover");
+  const cur = document.getElementById("cur");
+  const dragTip = document.getElementById("drag");
+  const msg = document.getElementById("msg");
+  const codebox = document.getElementById("codebox");
+  const codeInput = document.getElementById("code");
+  const goBtn = document.getElementById("go");
+
+  const params = new URLSearchParams(location.search);
+  let token = params.get("t") || "";
+  if (!token) {
+    const saved = sessionStorage.getItem("yj_token");
+    if (saved) token = saved;
+  }
+
+  let ws = null;
+  let decoder = null;
+  let configured = false;
+  let vw = 0, vh = 0;
+  let ts = 0;
+
+  let bytes = 0, frames = 0, lastStat = performance.now(), lastFrames = 0, lastBytes = 0;
+  let statFps = 0, statMbps = 0;
+
+  function showMsg(text, isErr) {
+    msg.textContent = text;
+    msg.className = isErr ? "err" : "hint";
+  }
+
+  // ---------- 布局：等比缩放到屏幕内 ----------
+  function layout() {
+    if (!vw || !vh) return;
+    const scale = Math.min(innerWidth / vw, innerHeight / vh);
+    canvas.style.width = Math.round(vw * scale) + "px";
+    canvas.style.height = Math.round(vh * scale) + "px";
+    cRect = canvas.getBoundingClientRect();
+  }
+  addEventListener("resize", layout);
+  addEventListener("orientationchange", () => setTimeout(layout, 200));
+
+  // ---------- NAL 解析 ----------
+  function nextStartCode(b, from) {
+    for (let i = from; i + 2 < b.length; i++) {
+      if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1) return i;
+    }
+    return -1;
+  }
+
+  function nalsOf(buf) {
+    const b = new Uint8Array(buf);
+    const out = [];
+    let pos = nextStartCode(b, 0);
+    while (pos >= 0) {
+      let p = pos + 3;
+      while (p < b.length && b[p] === 0) p++;          // 吞掉 4 字节起始码的补零
+      if (p >= b.length) break;
+      const next = nextStartCode(b, p);
+      const end = next < 0 ? b.length : next;
+      out.push({ type: b[p] & 0x1f, off: p, end });
+      pos = next;
+    }
+    return { b, list: out };
+  }
+
+  function codecFromSps(sps) {
+    const hex = (n) => n.toString(16).padStart(2, "0").toUpperCase();
+    return "avc1." + hex(sps[1]) + hex(sps[2]) + hex(sps[3]);
+  }
+
+  // ---------- 解码与渲染 ----------
+  function ensureDecoder(chunk) {
+    const { b, list } = nalsOf(chunk);
+    const sps = list.find((n) => n.type === 7);
+    if (!sps) return null;
+    const codec = codecFromSps(b.subarray(sps.off));
+    const d = new VideoDecoder({
+      output: draw,
+      error: (e) => { showMsg("解码出错，正在重连…", true); reconnect(); },
+    });
+    d.configure({
+      codec,
+      optimizeForLatency: true,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    return d;
+  }
+
+  function draw(frame) {
+    if (!vw) {
+      vw = frame.displayWidth; vh = frame.displayHeight;
+      canvas.width = vw; canvas.height = vh;
+      layout();
+      cover.style.display = "none";
+    }
+    try { ctx.drawImage(frame, 0, 0); } catch (e) { /* 尺寸变化等，忽略一帧 */ }
+    frame.close();
+    frames++;
+  }
+
+  function handleBinary(buf) {
+    if (!decoder) {
+      if (!("VideoDecoder" in window)) {
+        showMsg("这个浏览器不支持低延迟解码，请用 Chrome 打开（本机默认浏览器可能不行）", true);
+        return;
+      }
+      decoder = ensureDecoder(buf);
+      if (!decoder) return;
+      configured = true;
+    }
+    const { list } = nalsOf(buf);
+    const isKey = list.some((n) => n.type === 5);
+    // 积压太多就丢非关键帧，保住「最新画面」而不是慢慢追
+    if (!isKey && decoder.decodeQueueSize > 3) return;
+    decoder.decode(new EncodedVideoChunk({
+      type: isKey ? "key" : "delta",
+      timestamp: (ts += 1),
+      data: buf,
+    }));
+  }
+
+  // ---------- WebSocket ----------
+  let retryTimer = null;
+  function reconnect(delay = 800) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, delay);
+  }
+
+  function connect() {
+    if (!token) { askCode(); return; }
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws?t=${encodeURIComponent(token)}`);
+    ws.binaryType = "arraybuffer";
+    showMsg("正在连接…");
+
+    ws.onopen = () => { showMsg("已连接"); bar.style.display = "flex"; cover.style.display = "flex"; connectInput(); setTimeout(() => { if (vw) cover.style.display = "none"; }, 1200); };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === "string") {
+        try {
+          const m = JSON.parse(ev.data);
+          if (m.type === "hello") { vw = m.w; vh = m.h; canvas.width = vw; canvas.height = vh; layout(); }
+        } catch (e) {}
+        return;
+      }
+      bytes += ev.data.byteLength;
+      handleBinary(ev.data);
+    };
+    ws.onclose = () => { showMsg("已断开，正在重试…", true); bar.style.display = "none"; cover.style.display = "flex"; reconnect(); };
+    ws.onerror = () => {};
+  }
+
+  function askCode() {
+    cover.style.display = "flex";
+    codebox.style.display = "flex";
+    showMsg("请输入电脑上显示的 4 位连接码");
+    goBtn.onclick = async () => {
+      const c = codeInput.value.trim();
+      if (c.length !== 4) return showMsg("要 4 位数字", true);
+      try {
+        const r = await fetch(`/api/token?code=${encodeURIComponent(c)}`);
+        const j = await r.json();
+        if (!j.ok) return showMsg("码不对，再看看电脑屏幕", true);
+        token = j.token;
+        sessionStorage.setItem("yj_token", token);
+        codebox.style.display = "none";
+        connect();
+      } catch (e) { showMsg("连不上电脑，检查是否同一个 WiFi", true); }
+    };
+  }
+
+  // ---------- 输入（P2） ----------
+  const bar = document.getElementById("bar");
+  const bMode = document.getElementById("bMode");
+  const bFlip = document.getElementById("bFlip");
+  const bKbd = document.getElementById("bKbd");
+  const bHud = document.getElementById("bHud");
+  const kbd = document.getElementById("kbd");
+  const curEl = document.getElementById("cur");
+  const curImg = document.getElementById("curImg");
+  const curSvg = document.getElementById("curSvg");
+  const dragEl = document.getElementById("drag");
+  let cRect = canvas.getBoundingClientRect();
+
+  let mode = localStorage.getItem("yj_mode") || "pad";   // pad=触控板  direct=直接点
+  function setMode(m) {
+    mode = m;
+    bMode.textContent = m === "pad" ? "触控板" : "直接点";
+    bMode.classList.toggle("on", m === "direct");
+    localStorage.setItem("yj_mode", m);
+  }
+  setMode(mode);
+
+  // 输入单独走一条 WebSocket：视频帧会把这个 socket 的发送缓冲塞满，
+  // 键鼠事件排在几 MB 的画面后面，就是「一会儿好用一会儿失灵」的来源。
+  let inWs = null;
+  let inTimer = 0;
+  function connectInput() {
+    if (!token) return;
+    clearTimeout(inTimer);
+    if (inWs && (inWs.readyState === 0 || inWs.readyState === 1)) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const url = `${proto}://${location.host}/ws?t=${encodeURIComponent(token)}&ch=in`;
+    let s;
+    try { s = new WebSocket(url); } catch (_) { return; }
+    inWs = s;
+    s.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === "cur") {
+          if (m.img) applyCursorImage(m.img);
+          showCursor(m.x, m.y, m.v);
+        }
+      } catch (_) {}
+    };
+    s.onclose = () => {
+      if (inWs === s) inWs = null;
+      inTimer = setTimeout(connectInput, 800);
+    };
+    s.onerror = () => {};
+  }
+
+  function sendInput(obj) {
+    if (inWs && inWs.readyState === 1) { inWs.send(JSON.stringify(obj)); return; }
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));   // 兜底
+  }
+
+  // ---------- 手机上的鼠标准星 ----------
+  // DXGI 只抓画面不抓硬件光标，所以手机端自己画一个
+  let curX = 0, curY = 0, curOn = false, curHX = 3, curHY = 2;
+  function applyCursorImage(img) {
+    // 电脑端用的什么光标，这里就显示什么（含自定义主题）
+    if (!img || !img.b64) return;
+    curImg.onload = () => { curImg.style.display = "block"; curSvg.style.display = "none"; placeCursor(); };
+    curImg.src = "data:image/png;base64," + img.b64;
+    curImg.width = img.w;
+    curImg.height = img.h;
+    curHX = img.hx || 0;
+    curHY = img.hy || 0;
+  }
+  function showCursor(nx, ny, vis) {
+    if (!vis) { curEl.style.display = "none"; curOn = false; return; }
+    curX = nx; curY = ny; curOn = true;
+    placeCursor();
+  }
+  function placeCursor() {
+    if (!curOn) return;
+    if (!cRect || !cRect.width) cRect = canvas.getBoundingClientRect();
+    const x = cRect.left + curX * cRect.width;
+    const y = cRect.top + curY * cRect.height;
+    curEl.style.display = "block";
+    // 让光标的热点（箭头的尖）对准真实坐标
+    curEl.style.transform = `translate(${(x - curHX).toFixed(1)}px, ${(y - curHY).toFixed(1)}px)`;
+  }
+
+  // 页面被切走 / 断线时把可能按住的键鼠全部松开，不然电脑就粘住了
+  function releaseAll() {
+    try { sendInput({ k: "release" }); } catch (_) {}
+  }
+  addEventListener("pagehide", releaseAll);
+  addEventListener("blur", releaseAll);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseAll();
+  });
+
+  bMode.onclick = () => setMode(mode === "pad" ? "direct" : "pad");
+
+  // 横屏：全屏 + 锁方向。锁不了就只全屏，用户自己转手机
+  let landscape = false;
+  async function toggleLandscape() {
+    if (!landscape) {
+      landscape = true;
+      try { await document.documentElement.requestFullscreen(); } catch (_) {}
+      try { await screen.orientation.lock("landscape"); } catch (_) {}
+    } else {
+      landscape = false;
+      try { screen.orientation.unlock(); } catch (_) {}
+      try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (_) {}
+    }
+    bFlip.classList.toggle("on", landscape);
+    setTimeout(layout, 300);
+  }
+  bFlip.onclick = () => toggleLandscape();
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && landscape) {
+      landscape = false;
+      bFlip.classList.remove("on");
+      try { screen.orientation.unlock(); } catch (_) {}
+    }
+    setTimeout(layout, 200);
+  });
+  bHud.onclick = () => { hud.style.display = hud.style.display === "block" ? "none" : "block"; };
+  bKbd.onclick = () => { kbd.value = ""; kbd.focus(); };
+
+  // 笔记本触控板语义：
+  //   单指滑 = 移光标；单指点 = 左键；双指点 = 右键；双指滑 = 滚动；
+  //   双击后不松手 = 按住左键拖动（拖窗口、选文字靠这个）
+  const active = new Map();
+  const GAIN = 1.4;                  // 手指走 1 格，光标走 1.4 格
+  const TAP_MS = 420, TAP_MOVE = 22, DBL_MS = 560, DBL_MOVE = 70;
+  const SCROLL_STEP = 34;
+  let downT = 0, downX = 0, downY = 0, moved = 0;
+  let primaryId = null;                  // 第一根手指负责光标，别的指头只管滚动
+  let extraMoved = 0, scrolling = false, pairT = 0, hadExtra = false, ignore = false;
+  let dragging = false;                  // 这一轮里拖拽过，结束时就不许再补点击
+  let holdTimer = 0;
+  let lastTapT = 0, lastTapX = 0, lastTapY = 0;
+  let holdLeft = false;
+
+  function toNorm(x, y) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (x - r.left) / r.width)),
+      y: Math.max(0, Math.min(1, (y - r.top) / r.height)),
+    };
+  }
+
+  // 滑动合并到一帧里再发：手指每秒能报一百多个点，
+  // 一个个发出去只会把 WiFi 挤爆，反而更卡
+  let accX = 0, accY = 0, accRaf = 0;
+  function padMove(dx, dy) {
+    const k = vw ? vw / (canvas.clientWidth || 1) : 1;
+    accX += dx * k * GAIN;
+    accY += dy * k * GAIN;
+    if (accRaf) return;
+    accRaf = requestAnimationFrame(() => {
+      accRaf = 0;
+      const x = accX, y = accY;
+      accX = accY = 0;
+      if (x || y) sendInput({ k: "rel", dx: x, dy: y });
+    });
+  }
+
+  function releaseLeft() {
+    if (!holdLeft) return;
+    holdLeft = false;
+    dragEl.style.display = "none";
+    sendInput({ k: "u", b: "l" });
+  }
+
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (cover.style.display !== "none") return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (active.size === 1) {           // 第一根手指
+      primaryId = e.pointerId;
+      hadExtra = false; scrolling = false; ignore = false; extraMoved = 0;
+      dragging = false;
+      moved = 0; downT = performance.now(); downX = e.clientX; downY = e.clientY;
+      if (mode === "direct") {
+        const p = toNorm(downX, downY);
+        sendInput({ k: "m", x: p.x, y: p.y });
+      }
+      // 双击的第二下：立刻按住左键，之后滑动就是拖拽
+      if (performance.now() - lastTapT < DBL_MS &&
+          Math.hypot(downX - lastTapX, downY - lastTapY) < DBL_MOVE) {
+        holdLeft = true;
+        dragging = true;
+        lastTapT = 0;
+        dragEl.style.display = "block";
+        sendInput({ k: "d", b: "l" });
+        return;
+      }
+      // 按住不动一小会儿 = 按下左键，松手抬起；然后就能拖窗口、拖图标了
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        if (!active.has(e.pointerId) || holdLeft || scrolling) return;
+        if (moved > 10) return;                 // 一直在滑，那是在移光标，不是要按
+        holdLeft = true;
+        dragging = true;
+        dragEl.style.display = "block";
+        if (mode === "direct") {
+          const p = toNorm(downX, downY);
+          sendInput({ k: "m", x: p.x, y: p.y });
+        }
+        sendInput({ k: "d", b: "l" });
+        try { navigator.vibrate && navigator.vibrate(12); } catch (_) {}
+      }, 280);
+      return;
+    }
+
+    // 又有手指落下来：可能是想滚动，也可能只是手掌压到了屏
+    if (active.size === 2) {
+      clearTimeout(holdTimer);
+      hadExtra = true; extraMoved = 0; scrolling = false; pairT = performance.now();
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const prev = active.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (ignore) return;                // 主指已经抬起，剩下的手指数不算了
+
+    if (e.pointerId !== primaryId) {
+      // 副指：只有它自己动了才算滚动，主指照样拖，互不干扰
+      extraMoved += Math.abs(dx) + Math.abs(dy);
+      if (!scrolling && extraMoved > 40) {
+        scrolling = true;
+        releaseLeft();                 // 真滚了就把左键松开，免得粘住
+      }
+      if (scrolling) sendInput({ k: "w", d: -dy / SCROLL_STEP });
+      return;
+    }
+
+    // 主指
+    if (scrolling) return;
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (moved > 10) clearTimeout(holdTimer);   // 开始滑了，不当作「按下」
+    if (mode === "pad") padMove(dx, dy);
+    else {
+      const p = toNorm(e.clientX, e.clientY);
+      sendInput({ k: "m", x: p.x, y: p.y });
+    }
+  });
+
+  function endPointer(e, cancelled) {
+    if (!active.has(e.pointerId)) return;
+    clearTimeout(holdTimer);
+    const wasPrimary = e.pointerId === primaryId;
+    active.delete(e.pointerId);
+
+    if (wasPrimary) {
+      releaseLeft();                   // 主指抬起：拖拽必须结束，不能留个按住状态
+      if (active.size > 0) {           // 还有手指压着（手掌之类），剩下的直接无视
+        primaryId = null;
+        ignore = true;
+        return;
+      }
+    } else if (active.size > 0) {
+      return;                          // 副指抬起，主指还在，继续
+    }
+
+    // 全都抬起来了，结算手势
+    const now = performance.now();
+    const quick = now - pairT < TAP_MS;
+    const small = moved < TAP_MOVE && extraMoved < TAP_MOVE;
+    if (!cancelled && !dragging) {
+      if (hadExtra && !scrolling && quick && small) {
+        sendInput({ k: "c", b: "r" });           // 双指轻点 = 右键
+      } else if (!hadExtra && small && now - downT < TAP_MS) {
+        sendInput({ k: "c", b: "l" });           // 单指轻点 = 左键
+        lastTapT = now; lastTapX = downX; lastTapY = downY;
+      }
+    }
+    primaryId = null; hadExtra = false; scrolling = false;
+    ignore = false; extraMoved = 0; moved = 0; dragging = false;
+  }
+  canvas.addEventListener("pointerup", (e) => endPointer(e, false));
+  canvas.addEventListener("pointercancel", (e) => endPointer(e, true));
+
+  // ---------- 摇杆：手机当手柄玩电脑游戏 ----------
+  const padEl = document.getElementById("pad");
+  const stickEl = document.getElementById("stick");
+  const knobEl = document.getElementById("knob");
+  const padsEl = document.getElementById("pads");
+  const bPad = document.getElementById("bPad");
+  const sheetEl = document.getElementById("padsheet");
+  const keyGrid = document.getElementById("keygrid");
+  const keyFree = document.getElementById("keyFree");
+  const pPreset = document.getElementById("pPreset");
+  const pEdit = document.getElementById("pEdit");
+  const pModeBtn = document.getElementById("pMode");
+
+  // 能绑的键：字母 / 数字 / 修饰 / 功能键 / 鼠标
+  const KEY_LIST = [
+    ["W", "W"], ["A", "A"], ["S", "S"], ["D", "D"], ["E", "E"], ["F", "F"], ["R", "R"], ["Q", "Q"],
+    ["Space", "空格"], ["Shift", "Shift"], ["Ctrl", "Ctrl"], ["Tab", "Tab"],
+    ["Esc", "Esc"], ["Enter", "回车"], ["T", "T"], ["G", "G"],
+    ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"], ["H", "H"], ["V", "V"],
+    ["l", "鼠标左键"], ["r", "鼠标右键"], ["m", "中键"],
+    ["wheelU", "滚轮上"], ["wheelD", "滚轮下"],
+  ];
+  const KEY_LABEL = {};
+  KEY_LIST.forEach(([k, label]) => { KEY_LABEL[k] = label; });
+
+  const PRESETS = {
+    fps: [
+      { k: "r", x: .84, y: .40, w: 70 },
+      { k: "l", x: .79, y: .60, w: 84 },
+      { k: "Space", x: .70, y: .80, w: 118 },
+      { k: "Shift", x: .55, y: .78, w: 74 },
+      { k: "R", x: .62, y: .55, w: 56 },
+      { k: "E", x: .55, y: .44, w: 56 },
+    ],
+    action: [
+      { k: "l", x: .81, y: .62, w: 84 },
+      { k: "r", x: .86, y: .38, w: 70 },
+      { k: "J", x: .67, y: .80, w: 66 },
+      { k: "K", x: .59, y: .66, w: 66 },
+      { k: "L", x: .73, y: .57, w: 66 },
+      { k: "Space", x: .82, y: .82, w: 108 },
+    ],
+    race: [
+      { k: "W", x: .72, y: .58, w: 78 },
+      { k: "S", x: .82, y: .72, w: 78 },
+      { k: "A", x: .60, y: .74, w: 78 },
+      { k: "D", x: .88, y: .80, w: 78 },
+    ],
+  };
+
+  function presetKeys(name) {
+    return (PRESETS[name] || PRESETS.fps).map((b, i) =>
+      Object.assign({}, b, { id: name + "-" + i }));
+  }
+
+  function loadPadState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("yj_pad_v2") || "null");
+      if (raw && raw.keys && raw.keys.length) return raw;
+    } catch (_) {}
+    return { preset: "fps", mode: "wasd", stick: { x: .03, y: .62 }, keys: presetKeys("fps") };
+  }
+
+  let padState = loadPadState();
+  let padEditOn = false;
+
+  function savePad() {
+    try { localStorage.setItem("yj_pad_v2", JSON.stringify(padState)); } catch (_) {}
+  }
+
+  function keySend(k, down) {
+    if (k === "l" || k === "r" || k === "m") {
+      sendInput({ k: down ? "d" : "u", b: k });
+    } else if (k === "wheelU" || k === "wheelD") {
+      if (down) sendInput({ k: "w", d: k === "wheelU" ? 1 : -1 });
+    } else {
+      sendInput({ k: down ? "kd" : "ku", c: k, raw: 1 });
+    }
+  }
+
+  function renderPad() {
+    padsEl.innerHTML = "";
+    padState.keys.forEach((b) => {
+      const el = document.createElement("div");
+      el.className = "pbtn";
+      el.textContent = KEY_LABEL[b.k] || b.k;
+      el.style.left = (b.x * 100) + "%";
+      el.style.top = (b.y * 100) + "%";
+      el.style.width = b.w + "px";
+      el.style.height = Math.max(44, Math.round(b.w * 0.56)) + "px";
+      padsEl.appendChild(el);
+      bindPadBtn(el, b);
+    });
+    stickEl.style.left = (padState.stick.x * 100) + "%";
+    stickEl.style.top = (padState.stick.y * 100) + "%";
+    stickEl.style.bottom = "auto";
+    pPreset.textContent = padState.preset.toUpperCase();
+    pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
+  }
+
+  function bindPadBtn(el, b) {
+    let pid = null, sx = 0, sy = 0, moved = 0, held = false;
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      pid = e.pointerId; sx = e.clientX; sy = e.clientY; moved = 0;
+      b._x0 = b.x; b._y0 = b.y;
+      try { el.setPointerCapture(pid); } catch (_) {}
+      if (padEditOn) return;
+      held = true; el.classList.add("press"); keySend(b.k, true);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== pid) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      moved = Math.max(moved, Math.abs(dx) + Math.abs(dy));
+      if (!padEditOn || moved < 6) return;
+      b.x = Math.min(0.94, Math.max(0.01, b._x0 + dx / innerWidth));
+      b.y = Math.min(0.94, Math.max(0.01, b._y0 + dy / innerHeight));
+      el.style.left = (b.x * 100) + "%";
+      el.style.top = (b.y * 100) + "%";
+    });
+    const finish = (e, cancelled) => {
+      if (e.pointerId !== pid) return;
+      pid = null;
+      if (held) { keySend(b.k, false); held = false; el.classList.remove("press"); }
+      if (padEditOn && !cancelled) {
+        if (moved < 8) openSheet(b); else savePad();
+      }
+    };
+    el.addEventListener("pointerup", (e) => finish(e, false));
+    el.addEventListener("pointercancel", (e) => finish(e, true));
+  }
+
+  // 摇杆：八个方向按 WASD，或者整个摇杆当鼠标（FPS 视野）
+  const STICK_DZ = 0.22;
+  const DIR_KEYS = ["W", "A", "S", "D"];
+  let stickPid = null, stickHeld = new Set(), stickDx = 0, stickDy = 0, stickRaf = 0;
+
+  function stickApply(dx, dy) {
+    const want = new Set();
+    if (dy < -STICK_DZ) want.add("W");
+    if (dy > STICK_DZ) want.add("S");
+    if (dx < -STICK_DZ) want.add("A");
+    if (dx > STICK_DZ) want.add("D");
+    for (const k of stickHeld) {
+      if (!want.has(k)) keySend(k, false);
+    }
+    for (const k of want) {
+      if (!stickHeld.has(k)) keySend(k, true);
+    }
+    stickHeld = want;
+  }
+
+  function stickRelease() {
+    for (const k of stickHeld) keySend(k, false);
+    stickHeld = new Set();
+    stickDx = stickDy = 0;
+    cancelAnimationFrame(stickRaf);
+    stickRaf = 0;
+    knobEl.style.transform = "translate(0,0)";
+    stickEl.classList.remove("act");
+  }
+
+  function stickPointer(e) {
+    const r = stickEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let dx = (e.clientX - cx) / (r.width / 2);
+    let dy = (e.clientY - cy) / (r.height / 2);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    knobEl.style.transform = `translate(${(dx * r.width * 0.27).toFixed(1)}px, ${(dy * r.height * 0.27).toFixed(1)}px)`;
+    if (padState.mode === "mouse") {
+      stickDx = dx; stickDy = dy;
+      if (!stickRaf) {
+        const loop = () => {
+          if (!stickPid) { stickRaf = 0; return; }
+          if (stickDx || stickDy) sendInput({ k: "rel", dx: stickDx * 16, dy: stickDy * 16 });
+          stickRaf = requestAnimationFrame(loop);
+        };
+        stickRaf = requestAnimationFrame(loop);
+      }
+    } else {
+      stickApply(dx, dy);
+    }
+  }
+
+  stickEl.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    stickPid = e.pointerId;
+    try { stickEl.setPointerCapture(stickPid); } catch (_) {}
+    if (padEditOn) {
+      stickEl._x0 = padState.stick.x; stickEl._y0 = padState.stick.y;
+      stickEl._sx = e.clientX; stickEl._sy = e.clientY;
+      return;
+    }
+    stickEl.classList.add("act");
+    stickPointer(e);
+  });
+  stickEl.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== stickPid) return;
+    if (padEditOn) {
+      const dx = e.clientX - stickEl._sx, dy = e.clientY - stickEl._sy;
+      padState.stick.x = Math.min(0.7, Math.max(0.01, stickEl._x0 + dx / innerWidth));
+      padState.stick.y = Math.min(0.8, Math.max(0.05, stickEl._y0 + dy / innerHeight));
+      stickEl.style.left = (padState.stick.x * 100) + "%";
+      stickEl.style.top = (padState.stick.y * 100) + "%";
+      return;
+    }
+    stickPointer(e);
+  });
+  const stickUp = (e) => {
+    if (e.pointerId !== stickPid) return;
+    stickPid = null;
+    if (padEditOn) { savePad(); return; }
+    stickRelease();
+  };
+  stickEl.addEventListener("pointerup", stickUp);
+  stickEl.addEventListener("pointercancel", stickUp);
+
+  // 绑键面板
+  let sheetTarget = null;
+  function openSheet(b) {
+    sheetTarget = b;
+    keyGrid.innerHTML = "";
+    KEY_LIST.forEach(([k, label]) => {
+      const btn = document.createElement("button");
+      btn.textContent = label;
+      if (b && b.k === k) btn.classList.add("on");
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (!b) return;
+        b.k = k;
+        savePad(); renderPad(); closeSheet();
+      };
+      keyGrid.appendChild(btn);
+    });
+    sheetEl.classList.add("on");
+  }
+  function closeSheet() {
+    sheetEl.classList.remove("on");
+    sheetTarget = null;
+  }
+  sheetEl.addEventListener("pointerdown", (e) => {
+    if (e.target === sheetEl) closeSheet();
+  });
+
+  document.getElementById("keyOk").onclick = () => {
+    const v = (keyFree.value || "").trim();
+    if (v.length === 1 && sheetTarget) {
+      sheetTarget.k = v.toUpperCase();
+      keyFree.value = "";
+      savePad(); renderPad(); closeSheet();
+    }
+  };
+  document.getElementById("pDel").onclick = () => {
+    if (!sheetTarget) return;
+    padState.keys = padState.keys.filter((x) => x.id !== sheetTarget.id);
+    savePad(); renderPad(); closeSheet();
+  };
+  document.getElementById("pDone").onclick = () => closeSheet();
+  pModeBtn.onclick = () => {
+    padState.mode = padState.mode === "mouse" ? "wasd" : "mouse";
+    savePad(); renderPad();
+    pModeBtn.textContent = "摇杆：" + (padState.mode === "mouse" ? "鼠标" : "WASD");
+  };
+
+  pEdit.onclick = () => {
+    padEditOn = !padEditOn;
+    padEl.classList.toggle("edit", padEditOn);
+    pEdit.classList.toggle("on", padEditOn);
+  };
+  pPreset.onclick = () => {
+    if (!padEditOn) return;                 // 只在编辑态换预设，免得玩着玩着键全变了
+    const order = ["fps", "action", "race"];
+    const next = order[(order.indexOf(padState.preset) + 1) % order.length];
+    padState.preset = next;
+    padState.keys = presetKeys(next);
+    savePad(); renderPad();
+  };
+  document.getElementById("pAdd").onclick = () => {
+    if (!padEditOn) return;
+    const b = { id: "k" + Date.now(), k: "E", x: .55, y: .55, w: 64 };
+    padState.keys.push(b);
+    savePad(); renderPad(); openSheet(b);
+  };
+  document.getElementById("pClose").onclick = () => {
+    padEl.classList.remove("on");
+    bPad.classList.remove("on");
+    stickRelease();
+    releaseAll();
+  };
+  bPad.onclick = () => {
+    const on = !padEl.classList.contains("on");
+    padEl.classList.toggle("on", on);
+    bPad.classList.toggle("on", on);
+    if (!on) { stickRelease(); releaseAll(); }
+    else renderPad();
+  };
+
+  // 蓝牙/OTG 鼠标直接在画面上滚轮
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    sendInput({ k: "w", d: -e.deltaY / 120 });
+  }, { passive: false });
+
+  // 键盘：普通字符走 input（能吃中文和输入法），功能键走 keydown
+  kbd.addEventListener("input", () => {
+    if (kbd.value) { sendInput({ k: "t", s: kbd.value }); kbd.value = ""; }
+  });
+  const FN_KEYS = new Set(["Enter", "Backspace", "Tab", "Escape", "Delete",
+                           "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+                           "Home", "End", "PageUp", "PageDown"]);
+  const MOD_KEYS = new Set(["Shift", "Control", "Alt", "Meta"]);
+  kbd.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;        // 输入法组字中，不抢
+    if (MOD_KEYS.has(e.key)) { sendInput({ k: "kd", c: e.key }); return; }
+    if (e.key.length === 1) return;                        // 交给 input 事件
+    if (FN_KEYS.has(e.key)) { e.preventDefault(); sendInput({ k: "kd", c: e.key }); }
+  });
+  kbd.addEventListener("keyup", (e) => {
+    if (MOD_KEYS.has(e.key)) { sendInput({ k: "ku", c: e.key }); return; }
+    if (e.key.length === 1) return;
+    if (FN_KEYS.has(e.key)) { e.preventDefault(); sendInput({ k: "ku", c: e.key }); }
+  });
+
+  setInterval(() => {
+    const now = performance.now();
+    const dt = (now - lastStat) / 1000;
+    if (dt >= 1) {
+      statFps = (frames - lastFrames) / dt;
+      statMbps = ((bytes - lastBytes) * 8 / dt) / 1e6;
+      lastFrames = frames; lastBytes = bytes; lastStat = now;
+      const q = decoder ? decoder.decodeQueueSize : 0;
+      hud.textContent = `${vw}x${vh}  ${statFps.toFixed(0)} fps  ${statMbps.toFixed(1)} Mbps  队列 ${q}`;
+    }
+  }, 1000);
+
+  connect();
+  if (!token) askCode();
+})();
+</script>
+</body>
+</html>

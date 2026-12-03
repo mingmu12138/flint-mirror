@@ -514,7 +514,7 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
     <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round">
       <rect x="3" y="5" width="18" height="12" rx="2.4"/>
       <line x1="8" y1="20" x2="16" y2="20"/>
-    </svg>遥控</button>
+    </svg>远镜</button>
 </nav>
 
 <script>
@@ -652,19 +652,21 @@ function gotoPage(i){
 document.querySelectorAll(".nav button").forEach(function(b){
   b.onclick = function(){ gotoPage(+b.dataset.p); };
 });
-/* 「遥控」那一格不是分页，是把远镜画面盖上来（手机 App 内嵌，不换页面） */
+/* 「远镜」那一格不是分页：顺着现在这条连着的小通道，让电脑把远镜的链接递过来，
+   拿到就直接盖画面，不用退出去再扫一次码 */
 var yjBtn = document.getElementById("navYj");
 if(yjBtn){
   yjBtn.onclick = function(){
-    try {
-      if(window.FlintNative && window.FlintNative.startYuanJing){
-        window.FlintNative.startYuanJing("");
-        return;
-      }
-      alert("遥控要在燧镜手机版里点。电脑浏览器打开这页没有这个功能。");
-    } catch(e) {
-      alert("遥控要在燧镜手机版里点。");
+    if(!(window.FlintNative && window.FlintNative.startYuanJing)){
+      alert("远镜要在燧镜手机版里点。电脑浏览器打开这页没有这个功能。");
+      return;
     }
+    fetch("/api/yuanjing?t=" + T, {cache: "no-store"}).then(function(r){ return r.json(); })
+      .then(function(d){
+        if(d && d.on && d.url){ window.FlintNative.startYuanJing(d.url); return; }
+        alert("电脑那头远镜没起来，回电脑上主页点一下「远镜」再试。");
+      })
+      .catch(function(){ alert("问不到电脑那头的远镜，检查一下是不是断开了。"); });
   };
 }
 
@@ -1497,6 +1499,8 @@ class LanBridge(QtCore.QObject):
         self._shots: list[dict] = []  # 最近 5 张电脑截图，手机端看缩略图 / 存原图
         self._shot_seq = 0
         self.rec_provider = None      # 无参，返回 True 表示电脑正在录屏
+        self.yj_provider = None       # 无参，返回远镜那头的 {on, url, port, code}；手机页点「远镜」时用
+        self.yj_start = None          # 无参，没开会顺手开起来，返回同样的结构
         self._acts: dict = {}         # 开关态快照（游戏模式 / 录屏 / 最近截图），主窗口推
 
     # ---------------------------------------------------------------- 遥控状态
@@ -2027,6 +2031,34 @@ def _make_handler(bridge: LanBridge):
                 return
             if not self._ok():
                 self._send(403, b'{"ok":false}', "application/json")
+                return
+            if path == "/api/yuanjing":
+                # 手机已经连着燧镜这一页了，就别让它退出去再扫码：远镜开着的话，
+                # 把整条链接（含码和 token）从这条通道递过去，手机直接盖画面。
+                info = {}
+                try:
+                    if bridge.yj_provider is not None:
+                        info = bridge.yj_provider() or {}
+                except Exception:  # noqa: BLE001
+                    info = {}
+                if not info.get("on") and bridge.yj_start is not None:
+                    # 手机上点一下就等于「开启」：这边顺手把远镜起起来，再把链接递回去，
+                    # 省掉「你回电脑上点启用」那一步。
+                    try:
+                        info = bridge.yj_start() or info
+                    except Exception:  # noqa: BLE001
+                        pass
+                body = json.dumps(
+                    {
+                        "ok": True,
+                        "on": bool(info.get("on")),
+                        "url": str(info.get("url") or ""),
+                        "port": int(info.get("port") or 0),
+                        "code": str(info.get("code") or ""),
+                    },
+                    ensure_ascii=False,
+                )
+                self._send(200, body.encode("utf-8"), "application/json")
                 return
             if path == "/api/pull":
                 body = json.dumps(

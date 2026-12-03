@@ -141,6 +141,35 @@ def _running() -> bool:
     return _SRV is not None and _THREAD is not None and _THREAD.is_alive()
 
 
+def status() -> dict:
+    """宿主来问一句：远镜开着没、整条链接是什么。
+
+    手机连着燧镜那一页时点「远镜」，燧镜就把这份数据递过去，手机直接进画面，
+    不用退出去再扫一次码。
+    """
+    srv = _SRV
+    on = _running() and srv is not None
+    return {
+        "on": bool(on),
+        "url": srv.url if on else "",
+        "port": int(getattr(srv, "port", 0) or 0) if on else 0,
+        "code": getattr(srv, "code", "") if on else "",
+    }
+
+
+def ensure() -> dict:
+    """手机那头要画面时调这个：没开就顺手开起来，然后把链接交出去。
+
+    手机点一下就该有画面，不该让用户再回电脑上点一次「启用」。
+    """
+    if not _running():
+        try:
+            _start()
+        except Exception:  # noqa: BLE001
+            pass
+    return status()
+
+
 # ---------------- 界面页 ----------------
 def _qr_pixmap(url: str, px: int = 168):
     from PySide6 import QtGui

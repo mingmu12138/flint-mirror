@@ -1672,8 +1672,10 @@ CHANGELOG = [
             "服务起得来、带 App 头能取到画面",
             "修：启用远镜不再弹 ffmpeg 的黑控制台。编码器探测和推流两处起 ffmpeg 都改成无窗口启动，"
             "连手机时桌面上不会再多出那个标题是 ffmpeg 路径的黑框",
-            "新：手机端远镜直接嵌在燧镜页面里。不是两个界面来回按返回：扫一下或点导航里的「遥控」，"
+            "新：手机端远镜直接嵌在燧镜页面里。不是两个界面来回按返回：扫一下或点导航最右那格「远镜」，"
             "电脑画面就盖在当前页上，左上「✕ 遥控」收起、右上「⚙」换电脑，收起后原页面还在原处",
+            "新：手机连着燧镜这一页时，点「远镜」由电脑把远镜的链接（含码和口令）顺着这条通道递过去，"
+            "手机拿到直接进画面；远镜还没开的话，电脑那边顺手替你起一个，不用回电脑上点「启用」",
             "改：远镜只认一个码。二维码就是入口，扫一下直接进去，四位码缩成小字「备用码」，只在手填地址时用",
         ],
     ),
@@ -8974,6 +8976,10 @@ class ToolsCard(QtWidgets.QFrame):
 
         # 手机页面吃什么：电脑状态复用主窗口那个采集器，情报读「情报」页的缓存
         self.lan.sys_provider = self._sys_payload
+        # 手机页最右边那格「远镜」：顺着这条已经在连着的小通道，把远镜的链接递过去；
+        # 还没开就这边顺手起一个，手机那头不用回电脑点「启用」
+        self.lan.yj_provider = self._yj_state
+        self.lan.yj_start = self._yj_ensure
         self.lan.intel_provider = self._intel_payload
         self.lan.intel_refresh_ask.connect(self._on_intel_refresh_ask)
         # 延迟取：改完设置立刻生效，不用重启服务
@@ -9311,6 +9317,56 @@ class ToolsCard(QtWidgets.QFrame):
             return mon.snapshot()  # 第一次还没 tick 过才走到这儿
         except Exception:  # noqa: BLE001
             return {}
+
+    def _yj_rt(self):
+        """拿远镜模组的运行体；没装、没扫到都返回 None。"""
+        try:
+            view = getattr(self.win, "mod_view", None)
+            return view.registry.get("com.flint.yuanjing") if view else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _yj_mod(self):
+        """拿远镜模组本体；没装、没加载、被停用都返回 None。"""
+        rt = self._yj_rt()
+        if rt is None or not rt.running:
+            return None
+        return getattr(rt, "module", None)
+
+    def _yj_state(self) -> dict:
+        """手机页点「远镜」时问这一句：开着没、链接是什么。"""
+        mod = self._yj_mod()
+        fn = getattr(mod, "status", None) if mod else None
+        if fn is None:
+            return {"on": False}
+        try:
+            return fn() or {"on": False}
+        except Exception:  # noqa: BLE001
+            return {"on": False}
+
+    def _yj_ensure(self) -> dict:
+        """手机点一下就等于开：模组停着就先启用，服务没起就顺手起，再把链接交回去。"""
+        rt = self._yj_rt()
+        if rt is None:
+            return {"on": False}
+        if not rt.running:
+            try:
+                view = getattr(self.win, "mod_view", None)
+                if view is not None:
+                    view.registry.enable("com.flint.yuanjing")
+                    refresh = getattr(view, "refresh_count", None)
+                    if callable(refresh):
+                        refresh()
+            except Exception:  # noqa: BLE001
+                pass
+        mod = getattr(rt, "module", None)
+        fn = getattr(mod, "ensure", None) if mod else None
+        if fn is None:
+            return self._yj_state()
+        try:
+            return fn() or {"on": False}
+        except Exception:  # noqa: BLE001
+            return {"on": False}
 
     def _intel_payload(self) -> dict:
         """把「情报」页里的缓存整理成手机看得下的一小坨（不联网，纯读内存）。"""
