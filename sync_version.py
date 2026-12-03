@@ -92,7 +92,7 @@ def main() -> int:
         r'^APP_VERSION = "[^"]*"', f'APP_VERSION = "v{ver}"', g, count=1, flags=re.M
     )
     if n5:
-        gp.write_text(g2, encoding="utf-8")
+        gp.write_text(g2, encoding="utf-8", newline="\n")
         print(f"OK gui.py → APP_VERSION v{ver}")
     else:
         print("!! gui.py 里没找到 APP_VERSION，界面上的版本号要手动看一眼")
