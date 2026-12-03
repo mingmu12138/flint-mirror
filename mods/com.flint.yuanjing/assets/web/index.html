@@ -124,6 +124,34 @@
   #mpad.act #mdot { transition: none; }
   #mpad.limit { border-color: rgba(255,190,120,.95); }
 
+  #gainSheet {
+    position: fixed; inset: 0; z-index: 9; display: none;
+    background: rgba(3,6,10,.5); backdrop-filter: blur(6px);
+  }
+  #gainSheet.on { display: flex; align-items: center; justify-content: center; }
+  #gainSheet .box {
+    width: min(88vw, 380px); padding: 18px 16px 14px; border-radius: 20px;
+    background: linear-gradient(160deg, rgba(255,255,255,.15), rgba(255,255,255,.06));
+    border: 1px solid rgba(255,255,255,.22); color: #e8eefb; font-size: 13px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.35);
+  }
+  #gainSheet h3 { font-size: 15px; font-weight: 600; }
+  #gainSheet .gv { display: flex; align-items: baseline; gap: 9px; margin: 10px 0 2px; }
+  #gainSheet .gv b { font-size: 26px; font-weight: 600; color: #bfe6ff; letter-spacing: .5px; }
+  #gainSheet .gv span { font-size: 11px; color: rgba(255,255,255,.5); }
+  #gRange { width: 100%; height: 34px; margin: 0; accent-color: #5aa9ff; }
+  #gainSheet .chips { display: flex; gap: 8px; margin-top: 4px; }
+  #gainSheet .chips button {
+    flex: 1; height: 34px; border-radius: 10px; font-size: 12px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  #gainSheet .chips button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
+  #gainSheet .row { margin-top: 12px; }
+  #gainSheet .row button {
+    width: 100%; height: 40px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+
   .pbtn {
     position: absolute; display: flex; align-items: center; justify-content: center;
     border-radius: 18px; font-size: 13px; color: #eef4ff; letter-spacing: .5px;
@@ -145,7 +173,8 @@
 
   #padtop {
     position: fixed; left: 12px; top: calc(10px + env(safe-area-inset-top, 0));
-    display: flex; gap: 6px; z-index: 8;
+    display: flex; flex-wrap: wrap; gap: 6px; z-index: 8;
+    max-width: calc(100% - 90px);
   }
   #padtop button {
     height: 32px; padding: 0 11px; border-radius: 16px; font-size: 12px; color: #dfe8ff;
@@ -211,6 +240,7 @@
   <div id="padtop">
     <button id="pEdit">编辑</button>
     <button id="pPreset">FPS</button>
+    <button id="pGain" style="display:none">灵敏 3.0×</button>
     <button id="pAdd">＋</button>
     <button id="pClose">收</button>
   </div>
@@ -227,6 +257,21 @@
         <button id="pDel" class="del">删掉这个键</button>
         <button id="pDone">完成</button>
       </div>
+    </div>
+  </div>
+  <div id="gainSheet">
+    <div class="box">
+      <h3>拖动区灵敏度</h3>
+      <div class="gv"><b id="gVal">3.0×</b><span>手指移 1 像素，光标移这么多</span></div>
+      <input id="gRange" type="range" min="10" max="120" step="5" value="30">
+      <div class="chips">
+        <button data-g="1.5">1.5×</button>
+        <button data-g="3">3×</button>
+        <button data-g="5">5×</button>
+        <button data-g="8">8×</button>
+        <button data-g="12">12×</button>
+      </div>
+      <div class="row"><button id="gDone">好了</button></div>
     </div>
   </div>
 </div>
@@ -726,6 +771,11 @@
   const pPreset = document.getElementById("pPreset");
   const pEdit = document.getElementById("pEdit");
   const pModeBtn = document.getElementById("pMode");
+  const pGain = document.getElementById("pGain");
+  const mhintEl = document.querySelector("#mpad .mhint");
+  const gainSheet = document.getElementById("gainSheet");
+  const gRange = document.getElementById("gRange");
+  const gVal = document.getElementById("gVal");
 
   // 能绑的键：字母 / 数字 / 修饰 / 功能键 / 鼠标
   const KEY_LIST = [
@@ -769,12 +819,39 @@
       Object.assign({}, b, { id: name + "-" + i }));
   }
 
+  // 拖动区灵敏度：手指在框里移 1 像素，光标移这么多像素。手机本地存，默认 3×。
+  const DEF_GAIN = 3.0, GAIN_MIN = 1.0, GAIN_MAX = 12.0;
+  function gainNow() {
+    const g = Number(padState.gain);
+    return (g >= GAIN_MIN && g <= GAIN_MAX) ? g : DEF_GAIN;
+  }
+  function setGain(g, fromSlider) {
+    g = Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, g)) * 10) / 10;
+    padState.gain = g;
+    savePad();
+    const shown = g.toFixed(1) + "×";
+    pGain.textContent = "灵敏 " + shown;
+    mhintEl.textContent = "拖动转视角 · " + shown;
+    syncGainSheet(g, fromSlider);
+  }
+  function syncGainSheet(g, skipRange) {
+    gVal.textContent = g.toFixed(1) + "×";
+    if (!skipRange) gRange.value = Math.round(g * 10);
+    gainSheet.querySelectorAll(".chips button").forEach((b) => {
+      b.classList.toggle("on", Math.abs(Number(b.dataset.g) - g) < 0.05);
+    });
+  }
+
   function loadPadState() {
     try {
       const raw = JSON.parse(localStorage.getItem("yj_pad_v2") || "null");
-      if (raw && raw.keys && raw.keys.length) return raw;
+      if (raw && raw.keys && raw.keys.length) {
+        const g = Number(raw.gain);
+        raw.gain = (g >= GAIN_MIN && g <= GAIN_MAX) ? g : DEF_GAIN;
+        return raw;
+      }
     } catch (_) {}
-    return { preset: "fps", mode: "wasd", stick: { x: .03, y: .62 }, keys: presetKeys("fps") };
+    return { preset: "fps", mode: "wasd", gain: DEF_GAIN, stick: { x: .03, y: .62 }, keys: presetKeys("fps") };
   }
 
   let padState = loadPadState();
@@ -818,6 +895,11 @@
     mpadEl.style.bottom = "auto";
     pPreset.textContent = padState.preset.toUpperCase();
     pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
+    const g = gainNow();
+    pGain.textContent = "灵敏 " + g.toFixed(1) + "×";
+    pGain.style.display = mOn ? "" : "none";
+    mhintEl.textContent = "拖动转视角 · " + g.toFixed(1) + "×";
+    if (gainSheet.classList.contains("on")) syncGainSheet(g);
   }
 
   function bindPadBtn(el, b) {
@@ -923,10 +1005,9 @@
   stickEl.addEventListener("pointerup", stickUp);
   stickEl.addEventListener("pointercancel", stickUp);
 
-  // 鼠标拖动区：手指在框里走多远，光标就走多远（乘一个灵敏度），
+  // 鼠标拖动区：手指在框里走多远，光标就走多远（乘灵敏度，可在面板里调），
   // 走到边框就不再走，抬手重来。这样一下一下拖也不会把光标顶到屏幕边上，
   // 玩我的世界这种靠鼠标位移转视角的游戏才转得过来。
-  const MGAIN = 3.0;
   let mPid = null, mSX = 0, mSY = 0, mDotX = 0, mDotY = 0, mAccX = 0, mAccY = 0, mRaf = 0;
 
   function mpadFlush() {
@@ -956,8 +1037,9 @@
     mDotX = cx; mDotY = cy;
     mdotEl.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;
     if (stepX || stepY) {
-      mAccX += stepX * MGAIN;
-      mAccY += stepY * MGAIN;
+      const g = gainNow();
+      mAccX += stepX * g;
+      mAccY += stepY * g;
       if (!mRaf) mRaf = requestAnimationFrame(mpadFlush);
     }
   }
@@ -1046,6 +1128,23 @@
     pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
   };
 
+  function openGainSheet() {
+    syncGainSheet(gainNow());
+    gainSheet.classList.add("on");
+  }
+  function closeGainSheet() { gainSheet.classList.remove("on"); }
+  pGain.onclick = () => {
+    if (gainSheet.classList.contains("on")) closeGainSheet(); else openGainSheet();
+  };
+  gRange.oninput = () => setGain(Number(gRange.value) / 10, true);
+  gainSheet.querySelectorAll(".chips button").forEach((b) => {
+    b.onclick = () => setGain(Number(b.dataset.g));
+  });
+  document.getElementById("gDone").onclick = closeGainSheet;
+  gainSheet.addEventListener("pointerdown", (e) => {
+    if (e.target === gainSheet) closeGainSheet();
+  });
+
   pEdit.onclick = () => {
     padEditOn = !padEditOn;
     padEl.classList.toggle("edit", padEditOn);
@@ -1068,6 +1167,7 @@
   document.getElementById("pClose").onclick = () => {
     padEl.classList.remove("on");
     bPad.classList.remove("on");
+    closeGainSheet();
     stickRelease();
     mpadReset();
     releaseAll();
@@ -1076,7 +1176,7 @@
     const on = !padEl.classList.contains("on");
     padEl.classList.toggle("on", on);
     bPad.classList.toggle("on", on);
-    if (!on) { stickRelease(); mpadReset(); releaseAll(); }
+    if (!on) { closeGainSheet(); stickRelease(); mpadReset(); releaseAll(); }
     else renderPad();
   };
 
