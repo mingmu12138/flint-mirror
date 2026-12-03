@@ -61,8 +61,13 @@
   }
 
   /* ---------- 摇杆（虚拟手柄）---------- */
-  #pad { position: fixed; inset: 0; z-index: 5; display: none; }
+  /* 整层只当画布，不吃触摸：控件各管自己那块，剩下全透到下面的画面，
+     这样盖住的地方照样能点桌面、能拖视角 */
+  #pad { position: fixed; inset: 0; z-index: 5; display: none; pointer-events: none; }
   #pad.on { display: block; }
+  #stick, #mpad, #pads .pbtn, #padtop, #padsheet.on, #gainSheet.on, #gyroSheet.on {
+    pointer-events: auto;
+  }
   #pad, #pad * { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
 
   #stick {
@@ -124,33 +129,38 @@
   #mpad.act #mdot { transition: none; }
   #mpad.limit { border-color: rgba(255,190,120,.95); }
 
-  #gainSheet {
+  #gainSheet, #gyroSheet {
     position: fixed; inset: 0; z-index: 9; display: none;
     background: rgba(3,6,10,.5); backdrop-filter: blur(6px);
   }
-  #gainSheet.on { display: flex; align-items: center; justify-content: center; }
-  #gainSheet .box {
+  #gainSheet.on, #gyroSheet.on { display: flex; align-items: center; justify-content: center; }
+  #gainSheet .box, #gyroSheet .box {
     width: min(88vw, 380px); padding: 18px 16px 14px; border-radius: 20px;
     background: linear-gradient(160deg, rgba(255,255,255,.15), rgba(255,255,255,.06));
     border: 1px solid rgba(255,255,255,.22); color: #e8eefb; font-size: 13px;
     box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.35);
   }
-  #gainSheet h3 { font-size: 15px; font-weight: 600; }
-  #gainSheet .gv { display: flex; align-items: baseline; gap: 9px; margin: 10px 0 2px; }
-  #gainSheet .gv b { font-size: 26px; font-weight: 600; color: #bfe6ff; letter-spacing: .5px; }
-  #gainSheet .gv span { font-size: 11px; color: rgba(255,255,255,.5); }
-  #gRange { width: 100%; height: 34px; margin: 0; accent-color: #5aa9ff; }
-  #gainSheet .chips { display: flex; gap: 8px; margin-top: 4px; }
-  #gainSheet .chips button {
+  #gainSheet h3, #gyroSheet h3 { font-size: 15px; font-weight: 600; }
+  #gainSheet .gv, #gyroSheet .gv { display: flex; align-items: baseline; gap: 9px; margin: 10px 0 2px; }
+  #gainSheet .gv b, #gyroSheet .gv b {
+    font-size: 26px; font-weight: 600; color: #bfe6ff; letter-spacing: .5px;
+  }
+  #gainSheet .gv span, #gyroSheet .gv span { font-size: 11px; color: rgba(255,255,255,.5); }
+  #gRange, #gyRange { width: 100%; height: 34px; margin: 0; accent-color: #5aa9ff; }
+  #gainSheet .chips, #gyroSheet .chips { display: flex; gap: 8px; margin-top: 4px; }
+  #gainSheet .chips button, #gyroSheet .chips button {
     flex: 1; height: 34px; border-radius: 10px; font-size: 12px; color: #eaf2ff;
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
-  #gainSheet .chips button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
-  #gainSheet .row { margin-top: 12px; }
-  #gainSheet .row button {
-    width: 100%; height: 40px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+  #gainSheet .chips button.on, #gyroSheet .chips button.on {
+    background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85);
+  }
+  #gainSheet .row, #gyroSheet .row { margin-top: 12px; display: flex; gap: 8px; }
+  #gainSheet .row button, #gyroSheet .row button {
+    flex: 1; width: 100%; height: 40px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
+  #gyroSheet .row button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
 
   .pbtn {
     position: absolute; display: flex; align-items: center; justify-content: center;
@@ -241,6 +251,7 @@
     <button id="pEdit">编辑</button>
     <button id="pPreset">FPS</button>
     <button id="pGain" style="display:none">灵敏 3.0×</button>
+    <button id="pGyro">陀螺关</button>
     <button id="pAdd">＋</button>
     <button id="pClose">收</button>
   </div>
@@ -272,6 +283,23 @@
         <button data-g="12">12×</button>
       </div>
       <div class="row"><button id="gDone">好了</button></div>
+    </div>
+  </div>
+  <div id="gyroSheet">
+    <div class="box">
+      <h3>陀螺仪瞄准</h3>
+      <div class="gv"><b id="gyVal">1.5×</b><span>手腕转 90°，准星大约扫过半屏</span></div>
+      <input id="gyRange" type="range" min="5" max="40" step="1" value="15">
+      <div class="chips">
+        <button data-gy="1">1×</button>
+        <button data-gy="1.5">1.5×</button>
+        <button data-gy="2.5">2.5×</button>
+        <button data-gy="4">4×</button>
+      </div>
+      <div class="row">
+        <button id="gyFlip">方向反了</button>
+        <button id="gyDone">好了</button>
+      </div>
     </div>
   </div>
 </div>
@@ -558,6 +586,7 @@
   // 页面被切走 / 断线时把可能按住的键鼠全部松开，不然电脑就粘住了
   function releaseAll() {
     try { sendInput({ k: "release" }); } catch (_) {}
+    try { if (padState && padState.gyro && padState.gyro.on) gyroStop(); } catch (_) {}
   }
   addEventListener("pagehide", releaseAll);
   addEventListener("blur", releaseAll);
@@ -629,7 +658,7 @@
       accRaf = 0;
       const x = accX, y = accY;
       accX = accY = 0;
-      if (x || y) sendInput({ k: "rel", dx: x, dy: y });
+      if (x || y) sendInput({ k: "rel", dx: x, dy: y, wrap: 1 });
     });
   }
 
@@ -747,6 +776,11 @@
       if (hadExtra && !scrolling && quick && small) {
         sendInput({ k: "c", b: "r" });           // 双指轻点 = 右键
       } else if (!hadExtra && small && now - downT < TAP_MS) {
+        // 摇杆开着的时候空白处点一下 = 点屏幕上的那个位置，不是点光标现在停的地方
+        if (mode === "pad" && padEl.classList.contains("on")) {
+          const p = toNorm(downX, downY);
+          sendInput({ k: "m", x: p.x, y: p.y });
+        }
         sendInput({ k: "c", b: "l" });           // 单指轻点 = 左键
         lastTapT = now; lastTapX = downX; lastTapY = downY;
       }
@@ -776,6 +810,11 @@
   const gainSheet = document.getElementById("gainSheet");
   const gRange = document.getElementById("gRange");
   const gVal = document.getElementById("gVal");
+  const pGyro = document.getElementById("pGyro");
+  const gyroSheet = document.getElementById("gyroSheet");
+  const gyRange = document.getElementById("gyRange");
+  const gyVal = document.getElementById("gyVal");
+  const gyFlip = document.getElementById("gyFlip");
 
   // 能绑的键：字母 / 数字 / 修饰 / 功能键 / 鼠标
   const KEY_LIST = [
@@ -842,16 +881,34 @@
     });
   }
 
+  // 陀螺仪灵敏度：手腕转 90° 大约扫过多少屏。默认 1.5×，0.5×–4× 可调。
+  const DEF_GY = 1.5, GY_MIN = 0.5, GY_MAX = 4.0;
+  const GY_K = 500;                 // 1 弧度折算的像素数（1× 时），按 1080p 手感定的
+  function gyroNow() {
+    const g = Number(padState.gyro && padState.gyro.gain);
+    return (g >= GY_MIN && g <= GY_MAX) ? g : DEF_GY;
+  }
+
   function loadPadState() {
     try {
       const raw = JSON.parse(localStorage.getItem("yj_pad_v2") || "null");
       if (raw && raw.keys && raw.keys.length) {
         const g = Number(raw.gain);
         raw.gain = (g >= GAIN_MIN && g <= GAIN_MAX) ? g : DEF_GAIN;
+        if (!raw.gyro || typeof raw.gyro !== "object") raw.gyro = {};
+        const gg = Number(raw.gyro.gain);
+        raw.gyro.gain = (gg >= GY_MIN && gg <= GY_MAX) ? gg : DEF_GY;
+        raw.gyro.on = !!raw.gyro.on;
+        raw.gyro.flip = !!raw.gyro.flip;
+        if (typeof raw.vib !== "boolean") raw.vib = true;
         return raw;
       }
     } catch (_) {}
-    return { preset: "fps", mode: "wasd", gain: DEF_GAIN, stick: { x: .03, y: .62 }, keys: presetKeys("fps") };
+    return {
+      preset: "fps", mode: "wasd", gain: DEF_GAIN, vib: true,
+      gyro: { on: false, gain: DEF_GY, flip: false },
+      stick: { x: .03, y: .62 }, keys: presetKeys("fps"),
+    };
   }
 
   let padState = loadPadState();
@@ -861,7 +918,18 @@
     try { localStorage.setItem("yj_pad_v2", JSON.stringify(padState)); } catch (_) {}
   }
 
+  // 按键按下给一记短震；长按不连震，FPS 里否则会一直抖
+  function buzz(ms) {
+    if (padState.vib === false) return;
+    try {
+      const b = window.FlintYJ;
+      if (b && b.vibrate) { b.vibrate(ms); return; }
+    } catch (_) {}
+    try { navigator.vibrate && navigator.vibrate(ms); } catch (_) {}
+  }
+
   function keySend(k, down) {
+    if (down) buzz(15);
     if (k === "l" || k === "r" || k === "m") {
       sendInput({ k: down ? "d" : "u", b: k });
     } else if (k === "wheelU" || k === "wheelD") {
@@ -900,6 +968,7 @@
     pGain.style.display = mOn ? "" : "none";
     mhintEl.textContent = "拖动转视角 · " + g.toFixed(1) + "×";
     if (gainSheet.classList.contains("on")) syncGainSheet(g);
+    syncGyroBtn();
   }
 
   function bindPadBtn(el, b) {
@@ -1145,12 +1214,90 @@
     if (e.target === gainSheet) closeGainSheet();
   });
 
+  // ---------- 陀螺仪：Java 那边把转角积成微弧度，这里按灵敏度换成像素走 rel ----------
+  let gyRaf = 0;
+  function gyroApply(dxRad, dyRad) {
+    const g = gyroNow() * (padState.gyro.flip ? -1 : 1);
+    const dx = -dxRad * GY_K * g;
+    const dy = -dyRad * GY_K * g;
+    if (!dx && !dy) return;
+    sendInput({ k: "rel", dx: dx, dy: dy, wrap: 1 });
+  }
+  function gyroTick() {
+    gyRaf = 0;
+    if (!padState.gyro.on) return;
+    const b = window.FlintYJ;
+    if (b && b.gyroDelta) {
+      let s = "";
+      try { s = b.gyroDelta() || ""; } catch (_) { s = ""; }
+      if (s) {
+        const p = s.split(",");
+        const dx = Number(p[0]) || 0, dy = Number(p[1]) || 0;
+        if (dx || dy) gyroApply(dx / 1e6, dy / 1e6);
+      }
+    }
+    gyRaf = requestAnimationFrame(gyroTick);
+  }
+  function gyroStart() {
+    if (!padState.gyro) padState.gyro = { on: false, gain: DEF_GY, flip: false };
+    padState.gyro.on = true;
+    savePad(); syncGyroBtn();
+    try { if (window.FlintYJ && window.FlintYJ.gyro) window.FlintYJ.gyro(1); } catch (_) {}
+    if (!gyRaf) gyRaf = requestAnimationFrame(gyroTick);
+  }
+  function gyroStop() {
+    if (!padState.gyro) return;
+    padState.gyro.on = false;
+    savePad(); syncGyroBtn();
+    try { if (window.FlintYJ && window.FlintYJ.gyro) window.FlintYJ.gyro(0); } catch (_) {}
+    if (gyRaf) { cancelAnimationFrame(gyRaf); gyRaf = 0; }
+  }
+  function syncGyroBtn() {
+    const on = !!(padState.gyro && padState.gyro.on);
+    pGyro.textContent = on ? ("陀螺 " + gyroNow().toFixed(1) + "×") : "陀螺关";
+    pGyro.classList.toggle("on", on);
+    if (gyroSheet.classList.contains("on")) syncGyroSheet(gyroNow());
+  }
+  function syncGyroSheet(g) {
+    gyVal.textContent = g.toFixed(1) + "×";
+    gyRange.value = Math.round(g * 10);
+    gyroSheet.querySelectorAll(".chips button").forEach((b) => {
+      b.classList.toggle("on", Math.abs(Number(b.dataset.gy) - g) < 0.05);
+    });
+    gyFlip.classList.toggle("on", !!(padState.gyro && padState.gyro.flip));
+  }
+  function setGy(g) {
+    g = Math.round(Math.max(GY_MIN, Math.min(GY_MAX, g)) * 10) / 10;
+    if (!padState.gyro) padState.gyro = { on: false, gain: DEF_GY, flip: false };
+    padState.gyro.gain = g;
+    savePad(); syncGyroBtn(); syncGyroSheet(g);
+  }
+  function openGyroSheet() { syncGyroSheet(gyroNow()); gyroSheet.classList.add("on"); }
+  function closeGyroSheet() { gyroSheet.classList.remove("on"); }
+
+  pGyro.onclick = () => {
+    if (padState.gyro && padState.gyro.on) { gyroStop(); return; }
+    gyroStart();
+    openGyroSheet();
+  };
+  gyRange.oninput = () => setGy(Number(gyRange.value) / 10);
+  gyroSheet.querySelectorAll(".chips button").forEach((b) => {
+    b.onclick = () => setGy(Number(b.dataset.gy));
+  });
+  gyFlip.onclick = () => {
+    padState.gyro.flip = !padState.gyro.flip;
+    savePad(); syncGyroBtn();
+  };
+  document.getElementById("gyDone").onclick = closeGyroSheet;
+  gyroSheet.addEventListener("pointerdown", (e) => {
+    if (e.target === gyroSheet) closeGyroSheet();
+  });
+
   pEdit.onclick = () => {
     padEditOn = !padEditOn;
     padEl.classList.toggle("edit", padEditOn);
     pEdit.classList.toggle("on", padEditOn);
-  };
-  pPreset.onclick = () => {
+  };  pPreset.onclick = () => {
     if (!padEditOn) return;                 // 只在编辑态换预设，免得玩着玩着键全变了
     const order = ["fps", "action", "race"];
     const next = order[(order.indexOf(padState.preset) + 1) % order.length];
@@ -1168,6 +1315,8 @@
     padEl.classList.remove("on");
     bPad.classList.remove("on");
     closeGainSheet();
+    closeGyroSheet();
+    gyroStop();
     stickRelease();
     mpadReset();
     releaseAll();
@@ -1176,8 +1325,10 @@
     const on = !padEl.classList.contains("on");
     padEl.classList.toggle("on", on);
     bPad.classList.toggle("on", on);
-    if (!on) { closeGainSheet(); stickRelease(); mpadReset(); releaseAll(); }
-    else renderPad();
+    if (!on) {
+      closeGainSheet(); closeGyroSheet(); gyroStop();
+      stickRelease(); mpadReset(); releaseAll();
+    } else renderPad();
   };
 
   // 蓝牙/OTG 鼠标直接在画面上滚轮
