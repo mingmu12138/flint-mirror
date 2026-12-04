@@ -43,6 +43,13 @@
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   }
   #bar button.on { background: #2b7a4b; border-color: #2b7a4b; color: #fff; }
+  /* 收起后只剩右下角一个半透明小圆钮，盖不住画面 */
+  #bar.fold button:not(#bFold) { display: none; }
+  #bar.fold #bFold {
+    width: 40px; min-width: 40px; height: 40px; padding: 0; border-radius: 20px;
+    font-size: 15px; opacity: .72; background: rgba(18,18,18,.62);
+  }
+  #bar.fold #bFold:active { opacity: 1; }
   #kbd {
     position: fixed; left: -9999px; top: 0; width: 1px; height: 1px;
     opacity: 0; border: 0; background: transparent; color: transparent;
@@ -323,6 +330,7 @@
   <button id="bFlip">横屏</button>
   <button id="bKbd">键盘</button>
   <button id="bHud">≡</button>
+  <button id="bFold" title="收起按钮条">收</button>
 </div>
 <textarea id="kbd" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 
@@ -534,6 +542,20 @@
     localStorage.setItem("yj_mode", m);
   }
   setMode(mode);
+
+  // 底部那条按钮条（摇杆/触控板/横屏/键盘/≡）挡手，收起来只剩一个小圆钮
+  const bFold = document.getElementById("bFold");
+  let barFold = localStorage.getItem("yj_barfold") === "1";
+  function applyBarFold() {
+    bar.classList.toggle("fold", barFold);
+    bFold.textContent = barFold ? "≡" : "收";
+  }
+  bFold.onclick = () => {
+    barFold = !barFold;
+    localStorage.setItem("yj_barfold", barFold ? "1" : "0");
+    applyBarFold();
+  };
+  applyBarFold();
 
   // 输入单独走一条 WebSocket：视频帧会把这个 socket 的发送缓冲塞满，
   // 键鼠事件排在几 MB 的画面后面，就是「一会儿好用一会儿失灵」的来源。
@@ -1270,6 +1292,39 @@
     try { if (window.FlintYJ && window.FlintYJ.gyro) window.FlintYJ.gyro(0); } catch (_) {}
     if (gyRaf) { cancelAnimationFrame(gyRaf); gyRaf = 0; }
   }
+
+  // ---------- 横竖屏一换，陀螺仪重新对零 ----------
+  // 手机从竖拿转成横拿，传感器会把「转这 90°」整段算进转角，准星当场飞出去。
+  // 屏幕角度一变就先关掉陀螺仪（这段直接丢掉），等姿势稳下来再开，
+  // Java 那边 gyroStart 会清掉累计量、把当前姿态重新记成零点。
+  let gyroAngle = null, gyroRezeroT = 0;
+  function screenAngle() {
+    if (screen.orientation && typeof screen.orientation.angle === "number")
+      return screen.orientation.angle;
+    if (typeof window.orientation === "number") return window.orientation;
+    return 0;
+  }
+  function gyroRezero() {
+    if (!(padState.gyro && padState.gyro.on)) return;
+    clearTimeout(gyroRezeroT);
+    try { if (window.FlintYJ && window.FlintYJ.gyro) window.FlintYJ.gyro(0); } catch (_) {}
+    gyroRezeroT = setTimeout(() => {
+      if (!(padState.gyro && padState.gyro.on)) return;
+      try { if (window.FlintYJ && window.FlintYJ.gyro) window.FlintYJ.gyro(1); } catch (_) {}
+    }, 320);
+  }
+  function watchGyroAngle() {
+    const a = screenAngle();
+    if (gyroAngle === null) { gyroAngle = a; return; }
+    if (a !== gyroAngle) { gyroAngle = a; gyroRezero(); }
+  }
+  addEventListener("orientationchange", () => setTimeout(watchGyroAngle, 60));
+  addEventListener("resize", () => setTimeout(watchGyroAngle, 60));
+  try {
+    if (screen.orientation && screen.orientation.addEventListener)
+      screen.orientation.addEventListener("change", () => setTimeout(watchGyroAngle, 60));
+  } catch (_) {}
+  watchGyroAngle();
   function syncGyroBtn() {
     const on = !!(padState.gyro && padState.gyro.on);
     pGyro.textContent = on ? ("陀螺 " + gyroNow().toFixed(1) + "×") : "陀螺关";
