@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import secrets
 import ssl
@@ -30,6 +31,33 @@ from .encoder import H264Encoder
 WEB_DIR = res_dir() / "web"
 CERT_DIR = app_dir() / "certs"   # 证书得可写，放 exe 旁边而不是打包目录
 APP_COOKIE = "yj_app"
+
+# 燧镜里的远镜只做局域网：监听只有 IPv4，每条请求再核对一次来源地址，
+# 私网以外的一律拒掉。就算这台机器恰好拿到了公网 IPv4，外网也进不来。
+_LAN_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+              "169.254.0.0/16")
+)
+
+
+def _is_lan_peer(ip: str | None) -> bool:
+    if not ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if addr.version != 4:
+        return False
+    return any(addr in net for net in _LAN_NETS)
+
+
+@web.middleware
+async def _lan_only(request: web.Request, handler):
+    if not _is_lan_peer(request.remote):
+        return web.Response(status=403, text="只允许局域网访问", content_type="text/plain")
+    return await handler(request)
 
 
 def _deny_web() -> web.Response:
@@ -88,7 +116,6 @@ class RemoteServer:
         # 带宽一满手指就「失灵」，所以必须分道
         self._in_clients: set[web.WebSocketResponse] = set()
         self._cur_hid = 0          # 已经发过的光标位图，换光标了才重发
-        self.v6_listening = False
         self._web_until = 0.0      # 临时放开浏览器的截止时间（调试用）
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
@@ -108,16 +135,6 @@ class RemoteServer:
     @property
     def url(self) -> str:
         return f"https://{lan_ip()}:{self.port}/c/{self.code}?t={self.token}"
-
-    @property
-    def v6_url(self) -> str | None:
-        """手机不开 WiFi 时用的地址；本机没有公网 IPv6 就返回 None。"""
-        from .config import lan_ipv6
-
-        ip = lan_ipv6()
-        if not ip:
-            return None
-        return f"https://[{ip}]:{self.port}/c/{self.code}?t={self.token}"
 
     # ---------- 网页通道开关 ----------
     @property
@@ -470,7 +487,7 @@ class RemoteServer:
     # ---------- 生命周期 ----------
     async def run(self):
         self._loop = asyncio.get_running_loop()
-        app = web.Application()
+        app = web.Application(middlewares=[_lan_only])
         app.router.add_get("/", self._index)
         app.router.add_get("/c/{code}", self._index)
         app.router.add_get("/api/token", self._api_token)
@@ -491,24 +508,6 @@ class RemoteServer:
 
         site = web.TCPSite(runner, "0.0.0.0", self.port, ssl_context=ctx)
         await site.start()
-
-        # 同一个端口再挂一条 IPv6：不用改动 IPv4 那条，外面用手机 5G 直连 IPv6 才走得到
-        site6 = None
-        try:
-            import socket as _socket
-
-            sock6 = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM)
-            sock6.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
-            sock6.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_V6ONLY, 1)
-            sock6.bind(("::", self.port))
-            sock6.listen(128)
-            sock6.setblocking(False)
-            site6 = web.SockSite(runner, sock6, ssl_context=ctx)
-            await site6.start()
-            self.v6_listening = True
-        except Exception as e:
-            self.v6_listening = False
-            self._notify(f"IPv6 监听没起来（不影响局域网）：{e}")
 
         self._quit_evt = asyncio.Event()   # 桌面窗口关掉时用它优雅退出
         self._cur_task = asyncio.create_task(self._cursor_loop())
