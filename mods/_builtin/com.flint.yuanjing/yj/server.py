@@ -22,6 +22,7 @@ from typing import Callable
 
 from aiohttp import web, WSMsgType
 
+from . import awake
 from .capture import ScreenCapture
 from .config import APP_HDR, APP_KEY, app_dir, lan_ip, res_dir
 from .encoder import H264Encoder
@@ -56,6 +57,14 @@ def _iter_nals(au: bytes):
             yield part[0] & 0x1F, part
 
 
+def _looks_black(frame) -> bool:
+    """整屏几乎全黑。只抽 32×32 一个点采样，代价可以忽略。"""
+    try:
+        return int(frame[::32, ::32, :3].max()) <= 6
+    except Exception:
+        return False
+
+
 class RemoteServer:
     def __init__(
         self,
@@ -87,6 +96,7 @@ class RemoteServer:
         self._pipe_lock = threading.Lock()
         self._idle_at = 0.0        # 最后一个观众走了的时刻，见 _pipeline 的空闲退出
         self._quit_evt: asyncio.Event | None = None
+        self._guard_task: asyncio.Task | None = None
         self._enc: H264Encoder | None = None
 
         self.frames_out = 0
@@ -152,6 +162,9 @@ class RemoteServer:
 
     # ---------- 采集编码线程 ----------
     def _pipeline(self):
+        # 有人在看：这条线程活着期间按住「别睡」，屏保和关显示器都不会来。
+        # 线程一退（空闲 3 秒 / 用户停掉）这里 finally 就放开，平时该睡照睡。
+        awake.hold()
         cam = ScreenCapture(fps=self.fps).start(video_mode=True)
         by_idle = False
         try:
@@ -164,6 +177,8 @@ class RemoteServer:
             ).start()
             self._notify(f"已开始推流 {w}x{h}@{self.fps}")
 
+            black_at = 0.0     # 这一轮全黑是从什么时候开始的
+            told_black = False
             while not self._stop.is_set():
                 if not self._clients:
                     # 最后一个观众走了也别马上停：App 关掉再点开、页面重载，
@@ -183,6 +198,21 @@ class RemoteServer:
                 if self.scale != 1.0:
                     import numpy as np
                     frame = np.ascontiguousarray(frame[::2, ::2])
+                # 画面全黑超过 2 秒：说明屏保/息屏没被挡住（连上之前就已经黑了，
+                # 或者叫醒那一下没顶掉屏保）。再踢一脚，2 px 位移看不出来。
+                if self._clients and _looks_black(frame):
+                    if not black_at:
+                        black_at = time.time()
+                    elif time.time() - black_at > 2.0:
+                        black_at = time.time()
+                        awake.hold()          # 计时器清零
+                        awake.nudge()         # 屏保要真输入才会退场
+                        if not told_black:
+                            told_black = True
+                            self._notify("画面全黑，正在把显示器叫醒")
+                else:
+                    black_at = 0.0
+                    told_black = False
                 if not self._enc.feed(frame):
                     self._notify("编码器退出")
                     break
@@ -193,6 +223,7 @@ class RemoteServer:
                 self._enc.stop()
             cam.stop()
             self._enc = None
+            awake.release()          # 不看了，把「别睡」放开
             self._idle_at = 0.0
             with self._pipe_lock:
                 if self._thread is threading.current_thread():
@@ -280,6 +311,9 @@ class RemoteServer:
         # 不分「第一台」了：老连接还在收尾时新连接先到，只等 len==1 就开是
         # 开不起来的（老连接随后 pop 还会把管线停掉）。_start_pipeline 自己是幂等的。
         self._start_pipeline()
+        # 连上的这一刻先叫一次：显示器已经黑掉、或者屏保已经在放了，
+        # 光「按住不准睡」救不回已经睡着的，得踢一脚（hold + 2px 真实鼠标）
+        awake.kick()
         self._notify(f"手机已连接（当前 {len(self._clients)} 台）")
 
         # 首包先告诉客户端画面尺寸与编码信息
@@ -393,6 +427,39 @@ class RemoteServer:
                 return_exceptions=True,
             )
 
+    async def _guard_loop(self):
+        """盯着锁屏。
+
+        防住了空闲休眠，防不住用户自己按 Win+L、或者合盖后输密码那一段。
+        锁屏之后采集到的是 Winlogon 桌面（全黑），点也点不动——那就不装作
+        没事，直接告诉手机「电脑锁了，去电脑前解锁」，比对着黑屏乱点强。
+        """
+        loop = asyncio.get_running_loop()
+        last = None
+        last_first = True
+        while True:
+            await asyncio.sleep(1.0)
+            if not self._clients:
+                last = None          # 没人看就不盯了，下次连上重新判
+                last_first = True
+                continue
+            try:
+                cur = await loop.run_in_executor(None, awake.locked)
+            except Exception:
+                continue
+            if cur == last:
+                continue
+            last = cur
+            if last_first:          # 刚连上先别急着报，等真变了再说
+                last_first = False
+                continue
+            data = json.dumps({"type": "sleep", "on": bool(cur)})
+            await asyncio.gather(
+                *[w.send_str(data) for w in list(self._clients) if not w.closed],
+                return_exceptions=True,
+            )
+            self._notify("电脑锁屏了，手机端只能等" if cur else "电脑已解锁，画面恢复")
+
     def _notify(self, text: str):
         if self.on_state:
             try:
@@ -445,13 +512,14 @@ class RemoteServer:
 
         self._quit_evt = asyncio.Event()   # 桌面窗口关掉时用它优雅退出
         self._cur_task = asyncio.create_task(self._cursor_loop())
-
+        self._guard_task = asyncio.create_task(self._guard_loop())
         self._notify(f"服务已启动 {self.url}")
         try:
             await self._quit_evt.wait()
         finally:
             self._stop.set()
             self._cur_task.cancel()
+            self._guard_task.cancel()
             await runner.cleanup()
 
     def stop(self):

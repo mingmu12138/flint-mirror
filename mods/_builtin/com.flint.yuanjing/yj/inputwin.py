@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import sys
+import time
 
 if sys.platform != "win32":
     raise ImportError("inputwin 只能在 Windows 上运行")
@@ -341,7 +342,8 @@ class InputInjector:
         self._rem_x = 0.0
         self._rem_y = 0.0
         self._rem_w = 0.0
-        self._edge_hits = 0        # 连续「贴边还在往外推」的帧数，见 _wrap_cursor
+        self._edge_since = 0.0     # 开始贴边往外推的时刻，见 _wrap_cursor
+        self._edge_px = 0          # 贴边之后没消化的位移，攒着算「推得够不够狠」
         self._held_keys: set[int] = set()
         self._held_buttons: set[str] = set()
         self.modifier = {"shift": False, "ctrl": False, "alt": False, "win": False}
@@ -369,27 +371,33 @@ class InputInjector:
             self._wrap_cursor(prev, mx, my)
 
     def _wrap_cursor(self, prev: tuple[int, int] | None, mx: int, my: int) -> None:
-        """光标真被顶死在屏幕边上、还在往外推，才把它搬回屏幕中间。
+        """光标被顶死在屏幕边上、而且一直在往外推，才把它搬回来。
 
-        手机拖动区是一直发相对位移的，光标走到屏幕边就再也走不动，
-        视角跟着卡死。搬到中间之后位移还能接着给，画面一直能转。
-        Raw Input 的游戏（我的世界默认）只认位移、不认坐标，
-        搬指针在它眼里等于什么都没发生，不会跳视角。
+        手机拖动区是一直发相对位移的，推到屏幕边就再也走不动、视角跟着卡死。
+        搬到中间之后位移还能接着给，画面一直能转。Raw Input 的游戏（我的世界
+        默认）只认位移、不认坐标，搬指针在它眼里等于什么都没发生，不会跳视角。
 
-        判据不是「离边不到 26 px」—— 那样拖快一点、光标顺着路落到边缘附近，
-        指针就凭空跳回正中，桌面上用鼠标直接抓瞎。这里改成看「这一帧到底走没走」：
-        请求了 300 px 却只挪了几十，才说明是撞墙了；而且连着两帧撞墙才搬，
-        快手甩一下收尾正好落边上不会被当成撞墙。
+        两个条件同时满足才搬，缺一个都不动：
+
+        - **贴了够久**：连续 0.25 秒都在边上往外推。快手甩到边上停住只停一两帧，
+          以前那种「连续两帧就搬」在 60 fps 下只要 33 ms，甩一下正好划到边就跳；
+        - **推得够狠**：贴边之后没消化的位移攒够 200 px。只是轻轻蹭到边、慢慢
+          挪到边上停住的，攒不到这个数。
+
+        搬的时候只把「撞墙那条轴」拉回正中，另一条轴原地不动——只往下推视角时
+        横坐标不该跳。
         """
         pos = cursor_pos()
         if not prev or not pos:
-            self._edge_hits = 0
+            self._edge_since = 0.0
+            self._edge_px = 0
             return
         moved_x = pos[0] - prev[0]
         moved_y = pos[1] - prev[1]
         vx, vy, vw, vh = virtual_rect()
         if vw <= 0 or vh <= 0:
-            self._edge_hits = 0
+            self._edge_since = 0.0
+            self._edge_px = 0
             return
         # 相对位移经过系统指针加速后会变，所以「实际走的明显少于请求的」就算顶住了
         stuck_x = mx != 0 and abs(moved_x) < max(2, abs(mx) * 0.5)
@@ -397,14 +405,30 @@ class InputInjector:
         # 光「走不动」不够，还得真站在那条边上（系统把指针卡死在边界就是差 1 个像素）
         at_x = (mx < 0 and pos[0] <= vx + 1) or (mx > 0 and pos[0] >= vx + vw - 2)
         at_y = (my < 0 and pos[1] <= vy + 1) or (my > 0 and pos[1] >= vy + vh - 2)
-        if not ((stuck_x and at_x) or (stuck_y and at_y)):
-            self._edge_hits = 0
+        hit_x = stuck_x and at_x
+        hit_y = stuck_y and at_y
+        if not (hit_x or hit_y):
+            self._edge_since = 0.0
+            self._edge_px = 0
             return
-        self._edge_hits += 1
-        if self._edge_hits < 2:
+
+        now = time.time()
+        if not self._edge_since:
+            self._edge_since = now
+        # 这一帧请求了却没走掉的那部分，就是「还想往外走多远」
+        if hit_x:
+            self._edge_px += max(0, abs(mx) - abs(moved_x))
+        if hit_y:
+            self._edge_px += max(0, abs(my) - abs(moved_y))
+
+        if now - self._edge_since < 0.25 or self._edge_px < 200:
             return
-        self._edge_hits = 0
-        user32.SetCursorPos(vx + vw // 2, vy + vh // 2)
+
+        self._edge_since = 0.0
+        self._edge_px = 0
+        x = vx + vw // 2 if hit_x else pos[0]
+        y = vy + vh // 2 if hit_y else pos[1]
+        user32.SetCursorPos(x, y)
 
     def button(self, name: str, down: bool) -> None:
         pair = _BUTTONS.get(name)

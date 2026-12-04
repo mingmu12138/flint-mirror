@@ -221,6 +221,14 @@
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
   #padsheet .row button.del { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+  #sleep {
+    position: fixed; inset: 0; z-index: 12; display: none; padding: 32px;
+    flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    background: rgba(4,8,14,.88); backdrop-filter: blur(10px); color: #dfe8f6; line-height: 1.9;
+  }
+  #sleep.on { display: flex; }
+  #sleep b { display: block; font-size: 16px; font-weight: 600; margin-bottom: 8px; color: #f2f6ff; }
+  #sleep small { display: block; font-size: 12px; color: #8b96a8; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -234,6 +242,11 @@
   </svg>
 </div>
 <div id="drag">拖拽中</div>
+<div id="sleep">
+  <b>电脑锁屏了</b>
+  画面是黑的，点也没用，因为这边根本收不到。
+  <small>去电脑前解锁，手机这边一秒就恢复，不用重连。</small>
+</div>
 
 <div id="pad">
   <div id="stick">
@@ -327,6 +340,7 @@
   "use strict";
 
   const canvas = document.getElementById("screen");
+  const sleepEl = document.getElementById("sleep");
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const hud = document.getElementById("hud");
   const cover = document.getElementById("cover");
@@ -469,13 +483,14 @@
         try {
           const m = JSON.parse(ev.data);
           if (m.type === "hello") { vw = m.w; vh = m.h; canvas.width = vw; canvas.height = vh; layout(); }
+          if (m.type === "sleep") sleepEl.classList.toggle("on", !!m.on);
         } catch (e) {}
         return;
       }
       bytes += ev.data.byteLength;
       handleBinary(ev.data);
     };
-    ws.onclose = () => { showMsg("已断开，正在重试…", true); bar.style.display = "none"; cover.style.display = "flex"; reconnect(); };
+    ws.onclose = () => { sleepEl.classList.remove("on"); showMsg("已断开，正在重试…", true); bar.style.display = "none"; cover.style.display = "flex"; reconnect(); };
     ws.onerror = () => {};
   }
 
@@ -648,6 +663,9 @@
 
   // 滑动合并到一帧里再发：手指每秒能报一百多个点，
   // 一个个发出去只会把 WiFi 挤爆，反而更卡
+  // 触控板不带 wrap：这里是当鼠标用，光标顶到屏幕边就该停在边上（真触控板也是
+  // 这样），再往外推不该把指针搬回正中——
+  // 拖窗口／选文字时被搬走一次就全乱了。要连续转视角用下面的拖动区和陀螺仪。
   let accX = 0, accY = 0, accRaf = 0;
   function padMove(dx, dy) {
     const k = vw ? vw / (canvas.clientWidth || 1) : 1;
@@ -658,7 +676,7 @@
       accRaf = 0;
       const x = accX, y = accY;
       accX = accY = 0;
-      if (x || y) sendInput({ k: "rel", dx: x, dy: y, wrap: 1 });
+      if (x || y) sendInput({ k: "rel", dx: x, dy: y });
     });
   }
 
