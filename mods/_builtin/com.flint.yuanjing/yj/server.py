@@ -130,6 +130,10 @@ class RemoteServer:
         self._idle_at = 0.0        # 最后一个观众走了的时刻，见 _pipeline 的空闲退出
         self._quit_evt: asyncio.Event | None = None
         self._guard_task: asyncio.Task | None = None
+        self._awake_stop = threading.Event()
+        self._awake_thread: threading.Thread | None = None
+        self._last_au = 0.0        # 最近一次编出画面的时刻，叫醒线程看这个
+        self._client_since = 0.0   # 第一个观众连上来的时刻（首帧还没到时用）
         self._enc: H264Encoder | None = None
 
         self.frames_out = 0
@@ -264,8 +268,65 @@ class RemoteServer:
                 # 停的这几毫秒里又有人连上来，接着开，别让新观众对着黑屏
                 self._start_pipeline()
 
+    def _awake_loop(self):
+        """手机连着却不来画面，就一直把显示器往回叫。
+
+        跟 _pipeline 里那段「全黑就叫一下」不是一件事：那段要等采集正常、
+        拿到帧才轮得到；显示器睡着、屏保压着、采集根本起不来的情况下，
+        一条帧都没有，那段代码一次也不会跑，手机端就永远停在黑屏上。
+        这里只看「多久没编出画面」，跟采集成不成功无关。
+        """
+        holding = False
+        stale_since = 0.0
+        told = False
+        is_locked = False
+        lock_at = 0.0
+        # 服务开着就不让整机睡眠：显示器该关还关，但手机随时连都得连得上
+        awake.hold_system()
+        while not self._awake_stop.is_set():
+            self._awake_stop.wait(1.0)
+            if not self._clients:
+                if holding:
+                    awake.release()
+                    awake.hold_system()     # 松开显示器，整机继续不睡
+                    holding = False
+                stale_since = 0.0
+                told = False
+                continue
+            # 有人看：按住「别睡」（含显示器），不然刚叫醒又自己睡回去
+            if not holding:
+                awake.hold()
+                holding = True
+            now = time.time()
+            # 起采本身要一两秒（初始化采集器 + 首个关键帧），这段等一等，
+            # 不然每次连上都白叫一次鼠标、状态栏也跟着刷一句
+            base = max(self._last_au, self._client_since)
+            if base and now - base < 2.5:
+                stale_since = 0.0
+                told = False
+                continue
+            if not stale_since:
+                stale_since = now
+            # 锁屏之后输入进不到 Winlogon 桌面，叫也没用，只查不白费力气
+            if now - lock_at > 3.0:
+                try:
+                    is_locked = awake.locked()
+                except Exception:
+                    is_locked = False
+                lock_at = now
+            if is_locked:
+                continue
+            if now - stale_since >= 1.0:
+                awake.nudge()          # 2 px 真实鼠标位移，屏保认这个
+                if not told:
+                    told = True
+                    self._notify("手机已连上但画面没来，正在叫醒显示器")
+                    self._broadcast_text({"type": "tip",
+                                          "msg": "已在叫醒电脑的屏幕，等几秒"})
+
     def _on_au(self, au: bytes):
         self.frames_out += 1
+        self._last_au = time.time()
         au = self._ensure_headers(au)
         if self._loop:
             self._loop.call_soon_threadsafe(self._broadcast, au)
@@ -416,6 +477,8 @@ class RemoteServer:
 
         q: asyncio.Queue = asyncio.Queue(maxsize=2)
         self._clients[ws] = q
+        if len(self._clients) == 1:
+            self._client_since = time.time()
         # 不分「第一台」了：老连接还在收尾时新连接先到，只等 len==1 就开是
         # 开不起来的（老连接随后 pop 还会把管线停掉）。_start_pipeline 自己是幂等的。
         self._start_pipeline()
@@ -591,23 +654,27 @@ class RemoteServer:
         """
         loop = asyncio.get_running_loop()
         last = None
-        last_first = True
+        first = True
         while True:
             await asyncio.sleep(1.0)
             if not self._clients:
                 last = None          # 没人看就不盯了，下次连上重新判
-                last_first = True
+                first = True
                 continue
             try:
                 cur = await loop.run_in_executor(None, awake.locked)
             except Exception:
                 continue
-            if cur == last:
+            if first:
+                # 连上的第一眼：锁着就必须马上说，不说的话手机端就是一片黑，
+                # 用户只会以为「远镜坏了」。没锁则不必弹东西。
+                first = False
+                last = cur
+                if not cur:
+                    continue
+            elif cur == last:
                 continue
             last = cur
-            if last_first:          # 刚连上先别急着报，等真变了再说
-                last_first = False
-                continue
             data = json.dumps({"type": "sleep", "on": bool(cur)})
             await asyncio.gather(
                 *[w.send_str(data) for w in list(self._clients) if not w.closed],
@@ -650,15 +717,21 @@ class RemoteServer:
         self._quit_evt = asyncio.Event()   # 桌面窗口关掉时用它优雅退出
         self._cur_task = asyncio.create_task(self._cursor_loop())
         self._guard_task = asyncio.create_task(self._guard_loop())
+        self._awake_thread = threading.Thread(target=self._awake_loop,
+                                              name="yj-awake", daemon=True)
+        self._awake_thread.start()
         self._notify(f"服务已启动 {self.url}")
         try:
             await self._quit_evt.wait()
         finally:
             self._stop.set()
+            self._awake_stop.set()
             self._cur_task.cancel()
             self._guard_task.cancel()
             self._stop_audio()
             self._stop_pipeline()
+            if self._awake_thread and self._awake_thread.is_alive():
+                self._awake_thread.join(timeout=2)
             await runner.cleanup()
 
     def stop(self):
