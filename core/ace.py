@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from ctypes import wintypes
+from pathlib import Path
 from typing import List, Tuple
 
 import psutil
@@ -127,11 +128,27 @@ def enable_debug_privilege() -> bool:
         _k32.CloseHandle(token)
 
 
-def relaunch_as_admin() -> bool:
-    """以管理员身份重新拉起自己（静默进托盘，用户再双击开面板）。"""
+ELEVATED_FLAG = "--elevated"
+
+
+def relaunch_as_admin(after: str = "") -> bool:
+    """以管理员身份重新拉起自己，提权后直接回到面板。
+
+    子进程带 --elevated：它会等父进程把单实例锁放开再接管（见 gui.run）。
+    原来带的是 --tray，撞上父进程还没退完就静默 return 0，表现是
+    「UAC 点了同意，程序反而没了」。
+    after 是要在提权实例里接着做的事，比如 --ace-apply。
+    """
     exe = sys.executable
+    if getattr(sys, "frozen", False):
+        params = ELEVATED_FLAG
+    else:
+        # 源码跑的时候 sys.executable 是 python.exe，得把 launcher.py 递过去
+        params = f'"{Path(__file__).resolve().parent.parent / "launcher.py"}" {ELEVATED_FLAG}'
+    if after:
+        params = f"{params} {after}"
     try:
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, "--tray", None, 1)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
         return rc > 32
     except Exception:
         return False
