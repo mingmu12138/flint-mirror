@@ -87,12 +87,16 @@ class H264Encoder:
         out_file: str | Path | None = None,
         on_access_unit: Callable[[bytes], None] | None = None,
         preset: str = "p1",
+        scale_to: tuple[int, int] | None = None,
     ):
         if out_file is None and on_access_unit is None:
             raise ValueError("要么给 out_file，要么给 on_access_unit")
 
         self.width = width
         self.height = height
+        # 送进来的帧始终是 width×height（原画），要发小图就让 ffmpeg 缩放，
+        # 不在 Python 里做——numpy 缩放 1080p60 会把 CPU 吃满。
+        self.scale_to = scale_to if scale_to and tuple(scale_to) != (width, height) else None
         self.fps = fps
         self.bitrate = bitrate
         self.out_file = Path(out_file) if out_file else None
@@ -147,6 +151,9 @@ class H264Encoder:
             cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
                     "-b:v", kbps, "-g", str(self.fps), "-bf", "0"]
         cmd += ["-pix_fmt", "yuv420p"]
+        if self.scale_to:
+            sw, sh = self.scale_to
+            cmd[-2:-2] = ["-vf", f"scale={sw}:{sh}:flags=fast_bilinear"]
         if self.out_file:
             cmd += ["-movflags", "+faststart", str(self.out_file)]
         else:
