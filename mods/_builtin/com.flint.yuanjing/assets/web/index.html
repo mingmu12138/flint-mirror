@@ -72,7 +72,7 @@
      这样盖住的地方照样能点桌面、能拖视角 */
   #pad { position: fixed; inset: 0; z-index: 5; display: none; pointer-events: none; }
   #pad.on { display: block; }
-  #stick, #mpad, #pads .pbtn, #padtop, #padsheet.on, #gear, #setSheet.on {
+  #stick, #mpad, #pads .pbtn, #padtop, #padsheet.on, #psSheet.on, #gear, #setSheet.on {
     pointer-events: auto;
   }
   #pad, #pad * { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
@@ -290,6 +290,61 @@
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
   #padsheet .row button.del { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+
+  /* 预设键位面板：切换 / 另存 / 恢复默认 / 删 */
+  #psSheet {
+    position: fixed; inset: 0; z-index: 9; display: none;
+    background: rgba(3,6,10,.5); backdrop-filter: blur(6px);
+  }
+  #psSheet.on { display: flex; align-items: center; justify-content: center; }
+  #psSheet .box {
+    width: min(92vw, 440px); max-height: 80vh; overflow: auto; padding: 16px; border-radius: 20px;
+    background: linear-gradient(160deg, rgba(255,255,255,.15), rgba(255,255,255,.06));
+    border: 1px solid rgba(255,255,255,.22); color: #e8eefb; font-size: 13px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.35);
+  }
+  #psSheet h3 { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+  #psList { display: flex; flex-direction: column; gap: 8px; }
+  .psrow {
+    display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 12px; border-radius: 12px;
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16);
+  }
+  .psrow.on { background: rgba(90,170,250,.35); border-color: rgba(170,215,255,.8); }
+  .psrow .nm { flex: 1; font-size: 14px; }
+  .psrow .nm .sub { display: block; font-size: 11px; color: #93a4bb; margin-top: 2px; }
+  .psrow.on .nm .sub { color: #c8dcf5; }
+  .psrow button {
+    height: 32px; padding: 0 10px; border-radius: 10px; font-size: 12px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  .psrow button.del { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+  /* 删除统一用小垃圾桶图标，面板里不再杵一个「删」字 */
+  .delico {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; padding: 0; border-radius: 10px;
+    color: #ff9a9a; background: rgba(255,90,90,.12); border: 1px solid rgba(255,120,120,.32);
+  }
+  .delico svg { width: 15px; height: 15px; display: block; }
+  .delico:active { background: rgba(255,110,110,.26); }
+  #psSheet .psrow button.delico { width: 32px; padding: 0; }
+  #setSheet .hkrow .hd2.delico { width: 26px; height: 26px; padding: 0; border-radius: 13px; }
+  #setSheet .hkrow .hd2.delico svg { width: 13px; height: 13px; }
+  /* 「试」也跟着统一成小方钮，别留一个白底的原生按钮 */
+  #setSheet .hkrow .hd3 {
+    flex: 0 0 auto; width: 26px; height: 26px; padding: 0; border-radius: 13px;
+    font-size: 11px; color: #dfe8ff;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08);
+  }
+  #psSheet .row { display: flex; gap: 8px; margin-top: 12px; }
+  #psSheet .row input {
+    flex: 1; height: 40px; border-radius: 12px; padding: 0 10px; font-size: 13px;
+    color: #fff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18); outline: none;
+  }
+  #psSheet .row button {
+    height: 40px; padding: 0 14px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  #psTip { margin-top: 10px; font-size: 11px; color: #8f9fb3; line-height: 1.6; }
   #sleep {
     position: fixed; inset: 0; z-index: 12; display: none; padding: 32px;
     flex-direction: column; align-items: center; justify-content: center; text-align: center;
@@ -372,6 +427,18 @@
         <button id="pDel" class="del">删掉这个键</button>
         <button id="pDone">完成</button>
       </div>
+    </div>
+  </div>
+  <div id="psSheet">
+    <div class="box">
+      <h3>我的键位</h3>
+      <div id="psList"></div>
+      <div class="row">
+        <input id="psName" maxlength="6" placeholder="给这套键位起个名（≤6 字）" autocomplete="off">
+        <button id="psAdd">另存一套</button>
+      </div>
+      <div class="row"><button id="psClose" style="flex:1">完成</button></div>
+      <div id="psTip">点一行就换成那套，摆位各存各的。玩不同的游戏各存一套，切来切去也不会把调好的冲掉。</div>
     </div>
   </div>
 </div>
@@ -864,10 +931,15 @@
       const c = document.createElement("span");
       c.className = "hc"; c.textContent = it.c;
       const t = document.createElement("button");
+      t.className = "hd3";
       t.textContent = "试";
+      t.title = "在电脑上按一次";
       t.onclick = () => hkPress(it.c);
       const d = document.createElement("button");
-      d.className = "hd2"; d.textContent = "删";
+      d.className = "hd2 delico";
+      d.innerHTML = trashIcon();
+      d.title = "删除";
+      d.setAttribute("aria-label", "删除");
       d.onclick = () => { hkList.splice(i, 1); hkSave(); hkRender(); };
       r.appendChild(n); r.appendChild(c); r.appendChild(t); r.appendChild(d);
       box.appendChild(r);
@@ -1317,34 +1389,105 @@
   const KEY_LABEL = {};
   KEY_LIST.forEach(([k, label]) => { KEY_LABEL[k] = label; });
 
-  const PRESETS = {
-    fps: [
-      { k: "r", x: .84, y: .40, w: 70 },
-      { k: "l", x: .79, y: .60, w: 84 },
-      { k: "Space", x: .70, y: .80, w: 118 },
-      { k: "Shift", x: .55, y: .78, w: 74 },
-      { k: "R", x: .62, y: .55, w: 56 },
-      { k: "E", x: .55, y: .44, w: 56 },
-    ],
-    action: [
-      { k: "l", x: .81, y: .62, w: 84 },
-      { k: "r", x: .86, y: .38, w: 70 },
-      { k: "J", x: .67, y: .80, w: 66 },
-      { k: "K", x: .59, y: .66, w: 66 },
-      { k: "L", x: .73, y: .57, w: 66 },
-      { k: "Space", x: .82, y: .82, w: 108 },
-    ],
-    race: [
-      { k: "W", x: .72, y: .58, w: 78 },
-      { k: "S", x: .82, y: .72, w: 78 },
-      { k: "A", x: .60, y: .74, w: 78 },
-      { k: "D", x: .88, y: .80, w: 78 },
-    ],
-  };
+  // 统一的删除图标（线框垃圾桶），按钮里就放它，不写字
+  function trashIcon(size) {
+    const s = size || 16;
+    return '<svg viewBox="0 0 24 24" width="' + s + '" height="' + s + '" fill="none"'
+      + ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M4 7h16"/><path d="M9.5 7V5h5v2"/>'
+      + '<path d="M6.5 7l.9 12.1a1 1 0 0 0 1 .9h7.2a1 1 0 0 0 1-.9L17.5 7"/>'
+      + '</svg>';
+  }
 
-  function presetKeys(name) {
-    return (PRESETS[name] || PRESETS.fps).map((b, i) =>
-      Object.assign({}, b, { id: name + "-" + i }));
+  // 只留一套开局摆位：右手两个键 + 空格/Shift + R/E，新用户打开就有东西可按。
+  // 之后全是用户自己存的键位，没有 FPS/动作/竞速 这些固定档。
+  const DEFAULT_LAYOUT = [
+    { k: "r", x: .84, y: .40, w: 70 },
+    { k: "l", x: .79, y: .60, w: 84 },
+    { k: "Space", x: .70, y: .80, w: 118 },
+    { k: "Shift", x: .55, y: .78, w: 74 },
+    { k: "R", x: .62, y: .55, w: 56 },
+    { k: "E", x: .55, y: .44, w: 56 },
+  ];
+  const SLOT_MAX = 12;                      // 最多存这么多套键位
+
+  function snapKeys(keys) {
+    return keys.map((b) => ({ k: b.k, x: b.x, y: b.y, w: b.w }));
+  }
+  function cloneKeys(keys, prefix) {
+    return (keys || DEFAULT_LAYOUT).map((b, i) =>
+      ({ k: b.k, x: b.x, y: b.y, w: b.w, id: (prefix || "k") + "-" + i }));
+  }
+  // 读盘时过一遍：坏数据丢掉，别把整个摇杆搞崩
+  function cleanKeys(arr) {
+    if (!Array.isArray(arr)) return null;
+    const keys = arr
+      .filter((b) => b && typeof b.k === "string" && b.k && isFinite(b.x) && isFinite(b.y))
+      .map((b) => ({
+        k: b.k,
+        x: Math.min(1, Math.max(0, Number(b.x))),
+        y: Math.min(1, Math.max(0, Number(b.y))),
+        w: Math.min(200, Math.max(40, Number(b.w) || 64)),
+      }));
+    return keys.length ? keys : null;
+  }
+  function cleanSlots(src) {
+    const out = [];
+    (Array.isArray(src) ? src : []).forEach((s) => {
+      if (!s || typeof s !== "object") return;
+      const keys = cleanKeys(s.keys);
+      if (!keys) return;
+      out.push({
+        id: String(s.id || ("s" + (out.length + 1))),
+        name: String(s.name || "").slice(0, 6) || ("键位" + (out.length + 1)),
+        keys,
+      });
+    });
+    return out;
+  }
+  function uniqueName(slots, base) {
+    let name = base, n = 2;
+    while (slots.some((s) => s.name === name)) name = base.slice(0, 5) + n++;
+    return name.slice(0, 6);
+  }
+  // 老版本存的是「预设名 + keys + custom」，升上来摊成一套套键位
+  const OLD_SLOT_NAME = { fps: "默认", action: "动作", race: "竞速" };
+  function migrateSlots(raw) {
+    const slots = [];
+    const custom = (raw && raw.custom && typeof raw.custom === "object") ? raw.custom : {};
+    Object.keys(custom).forEach((n) => {
+      const keys = cleanKeys(custom[n]);
+      if (keys) {
+        slots.push({
+          id: "s" + (slots.length + 1),
+          name: uniqueName(slots, OLD_SLOT_NAME[n] || String(n).slice(0, 6) || ("键位" + (slots.length + 1))),
+          keys,
+        });
+      }
+    });
+    const cur = cleanKeys(raw && raw.keys);
+    if (!slots.length) {
+      slots.push({ id: "s1", name: "默认", keys: cur || snapKeys(DEFAULT_LAYOUT) });
+      return { slots, slot: "s1" };
+    }
+    const curName = (raw && typeof raw.preset === "string")
+      ? (OLD_SLOT_NAME[raw.preset] || raw.preset.slice(0, 6)) : "";
+    let hit = curName ? slots.find((s) => s.name === curName) : null;
+    if (!hit && cur) {
+      hit = { id: "s" + (slots.length + 1), name: uniqueName(slots, "默认"), keys: cur };
+      slots.push(hit);
+    }
+    return { slots, slot: (hit || slots[0]).id };
+  }
+  function slotNow() {
+    try {
+      const list = padState && padState.slots;
+      return (list || []).find((s) => s.id === padState.slot) || null;
+    } catch (_) { return null; }             // loadPadState 里 padState 还没赋值
+  }
+  function slotName() {
+    const s = slotNow();
+    return (s && s.name) || "默认";
   }
 
   // 拖动区灵敏度：手指在框里移 1 像素，光标移这么多像素。手机本地存，默认 3×。
@@ -1379,7 +1522,7 @@
   function loadPadState() {
     try {
       const raw = JSON.parse(localStorage.getItem("yj_pad_v2") || "null");
-      if (raw && raw.keys && raw.keys.length) {
+      if (raw && (Array.isArray(raw.slots) || (raw.keys && raw.keys.length))) {
         const g = Number(raw.gain);
         raw.gain = (g >= GAIN_MIN && g <= GAIN_MAX) ? g : DEF_GAIN;
         if (!raw.gyro || typeof raw.gyro !== "object") raw.gyro = {};
@@ -1389,13 +1532,27 @@
         raw.gyro.flip = !!raw.gyro.flip;
         // 老版本存的是 true/false，升上来按「中」算
         raw.vib = vibFrom(raw.vib);
+        const slots = cleanSlots(raw.slots);
+        if (!slots.length) {
+          const mig = migrateSlots(raw);       // 老结构：只有 preset + keys + custom
+          raw.slots = mig.slots;
+          raw.slot = mig.slot;
+          delete raw.preset;
+          delete raw.custom;
+        } else {
+          raw.slots = slots;
+          if (!raw.slot || !slots.some((s) => s.id === raw.slot)) raw.slot = slots[0].id;
+        }
+        const cur = raw.slots.find((s) => s.id === raw.slot) || raw.slots[0];
+        raw.keys = cloneKeys(cur.keys, cur.id);
         return raw;
       }
     } catch (_) {}
+    const slots = [{ id: "s1", name: "默认", keys: snapKeys(DEFAULT_LAYOUT) }];
     return {
-      preset: "fps", mode: "wasd", gain: DEF_GAIN, vib: 2,
+      slot: "s1", slots, mode: "wasd", gain: DEF_GAIN, vib: 2,
       gyro: { on: false, gain: DEF_GY, flip: false },
-      stick: { x: .03, y: .62 }, keys: presetKeys("fps"),
+      stick: { x: .03, y: .62 }, keys: cloneKeys(slots[0].keys, "s1"),
     };
   }
 
@@ -1411,7 +1568,12 @@
   let padEditOn = false;
 
   function savePad() {
-    try { localStorage.setItem("yj_pad_v2", JSON.stringify(padState)); } catch (_) {}
+    try {
+      // 改完就固化到当前这套键位里：切去别的再切回来，还是你调的样子
+      const s = slotNow();
+      if (s && padState.keys && padState.keys.length) s.keys = snapKeys(padState.keys);
+      localStorage.setItem("yj_pad_v2", JSON.stringify(padState));
+    } catch (_) {}
   }
 
   // 按键按下给一记短震；长按不连震，FPS 里否则会一直抖。
@@ -1463,7 +1625,7 @@
     mpadEl.style.left = (padState.mpad.x * 100) + "%";
     mpadEl.style.top = (padState.mpad.y * 100) + "%";
     mpadEl.style.bottom = "auto";
-    pPreset.textContent = padState.preset.toUpperCase();
+    pPreset.textContent = slotName();
     pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
     sMode.textContent = padState.mode === "mouse" ? "摇杆：拖动区转视角" : "摇杆：WASD";
     mhintEl.textContent = "拖动转视角 · " + gainNow().toFixed(1) + "×";
@@ -1898,13 +2060,97 @@
     padEl.classList.toggle("edit", padEditOn);
     pEdit.classList.toggle("on", padEditOn);
   };  pPreset.onclick = () => {
-    if (!padEditOn) return;                 // 只在编辑态换预设，免得玩着玩着键全变了
-    const order = ["fps", "action", "race"];
-    const next = order[(order.indexOf(padState.preset) + 1) % order.length];
-    padState.preset = next;
-    padState.keys = presetKeys(next);
-    savePad(); renderPad();
+    openPs();                               // 玩着也能换：点开列表再选一行，不会一按就跳档
   };
+
+  // ---------- 键位面板：切换 / 另存一套 / 删 ----------
+  const psSheet = document.getElementById("psSheet");
+  const psList = document.getElementById("psList");
+  const psName = document.getElementById("psName");
+
+  function openPs() { psRender(); psSheet.classList.add("on"); }
+  function closePs() { psSheet.classList.remove("on"); }
+
+  function psRender() {
+    psList.innerHTML = "";
+    (padState.slots || []).forEach((s) => {
+      const row = document.createElement("div");
+      row.className = "psrow" + (s.id === padState.slot ? " on" : "");
+      const nm = document.createElement("div");
+      nm.className = "nm";
+      nm.textContent = s.name;
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = s.keys.length + " 键" + (s.id === padState.slot ? " · 正在用" : "");
+      nm.appendChild(sub);
+      row.appendChild(nm);
+
+      if ((padState.slots || []).length > 1) {
+        const del = document.createElement("button");
+        del.className = "del delico";
+        del.innerHTML = trashIcon();
+        del.title = "删掉这套";
+        del.setAttribute("aria-label", "删掉这套");
+        del.onclick = (e) => { e.stopPropagation(); psDrop(s.id); };
+        row.appendChild(del);
+      }
+      row.onclick = () => psSwitch(s.id);
+      psList.appendChild(row);
+    });
+  }
+
+  function psSwitch(id) {
+    if (id === padState.slot) { closePs(); return; }
+    savePad();                               // 先把现在这套存稳，免得切走就丢
+    const s = (padState.slots || []).find((x) => x.id === id);
+    if (!s) { closePs(); return; }
+    releaseAll();                            // 松开按住不放的键，别把手指留在电脑上
+    padState.slot = id;
+    padState.keys = cloneKeys(s.keys, s.id);
+    savePad(); renderPad(); psRender();
+  }
+
+  function psDrop(id) {
+    const list = padState.slots || [];
+    if (list.length <= 1) return;            // 最后一套留着，不然摇杆上没键
+    const i = list.findIndex((s) => s.id === id);
+    if (i < 0) return;
+    list.splice(i, 1);
+    if (padState.slot === id) {
+      releaseAll();
+      padState.slot = list[Math.min(i, list.length - 1)].id;
+      padState.keys = cloneKeys(slotNow().keys, padState.slot);
+      renderPad();
+    }
+    savePad(); psRender();
+  }
+
+  document.getElementById("psAdd").onclick = () => {
+    const list = padState.slots || [];
+    let name = (psName.value || "").trim().replace(/\s+/g, "").slice(0, 6);
+    if (!name) name = "键位" + (list.length + 1);
+    if (list.some((s) => s.name === name)) {  // 同名就覆盖那套，等于「存回旧的」
+      psSwitch(list.find((s) => s.name === name).id);
+      psName.value = "";
+      return;
+    }
+    if (list.length >= SLOT_MAX) {
+      psName.value = "";
+      psName.placeholder = "最多 " + SLOT_MAX + " 套，先删一套";
+      return;
+    }
+    savePad();
+    const slot = { id: "s" + Date.now().toString(36), name: uniqueName(list, name), keys: snapKeys(padState.keys) };
+    list.push(slot);
+    releaseAll();
+    padState.slot = slot.id;
+    padState.keys = cloneKeys(slot.keys, slot.id);
+    savePad(); renderPad();
+    psName.value = "";
+    psRender();
+  };
+  document.getElementById("psClose").onclick = closePs;
+  psSheet.addEventListener("pointerdown", (e) => { if (e.target === psSheet) closePs(); });
   document.getElementById("pAdd").onclick = () => {
     if (!padEditOn) return;
     const b = { id: "k" + Date.now(), k: "E", x: .55, y: .55, w: 64 };
@@ -1914,6 +2160,7 @@
   document.getElementById("pClose").onclick = () => {
     padEl.classList.remove("on");
     bPad.classList.remove("on");
+    closePs();
     closeSet();
     gyroStop();
     stickRelease();
