@@ -996,6 +996,7 @@
           }
           if (m.type === "size") resetVideo(m.w, m.h);    // 换了分辨率：解码器重建
           if (m.type === "sleep") sleepEl.classList.toggle("on", !!m.on);
+          if (m.type === "tip") showMsg(m.msg);
         } catch (e) {}
         return;
       }
