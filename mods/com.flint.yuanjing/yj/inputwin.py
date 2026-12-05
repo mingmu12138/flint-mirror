@@ -112,6 +112,36 @@ _KEY_ALIAS = {
 
 _EXTENDED_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E}
 
+# 快捷键用的短名：手机上填的是小写，这边直接认
+_HOT_ALIAS = {
+    "esc": 0x1B, "escape": 0x1B, "del": 0x2E, "delete": 0x2E, "ins": 0x2D,
+    "insert": 0x2D, "space": 0x20, "空格": 0x20, "enter": 0x0D, "return": 0x0D,
+    "tab": 0x09, "backspace": 0x08, "printscreen": 0x2C, "prtsc": 0x2C,
+    "pause": 0x13, "home": 0x24, "end": 0x23, "pageup": 0x21, "pgup": 0x21,
+    "pagedown": 0x22, "pgdn": 0x22, "up": 0x26, "down": 0x28,
+    "left": 0x25, "right": 0x27, "menu": 0x5D,
+}
+
+_HOT_MODS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12,
+             "win": 0x5B, "meta": 0x5B, "cmd": 0x5B, "super": 0x5B}
+
+
+def vk_hot(name: str) -> int:
+    """快捷键里的一个键 → 虚拟键码。小写、短名、单字符都认。"""
+    low = (name or "").strip().lower()
+    if not low:
+        return 0
+    if low in _HOT_ALIAS:
+        return _HOT_ALIAS[low]
+    if low in _HOT_MODS:
+        return _HOT_MODS[low]
+    for k, v in VK_TABLE.items():
+        if k.lower() == low:
+            return v
+    if len(low) == 1:
+        return vk_of(low)
+    return vk_of(name)
+
 
 def vk_of(name: str) -> int:
     """按键名 → 虚拟键码。字母数字按 ASCII 直接算，其余查表或问系统。"""
@@ -544,6 +574,31 @@ class InputInjector:
                 events.append(_key_unicode(u, False))
             _send(*events)
 
+    def hotkey(self, combo: str) -> bool:
+        """按一串组合键，比如 ctrl+shift+s、alt+f4、f12、printscreen。
+
+        顺序：修饰键先按、主键最后按，抬起反着来。中间留 30 ms 是因为
+        很多游戏一帧扫一次键状态，按了立刻抬会当成没按过。
+        """
+        parts = [p.strip() for p in (combo or "").replace(" ", "").split("+") if p.strip()]
+        if not parts:
+            return False
+        mods, keys = [], []
+        for p in parts:
+            vk = vk_hot(p)
+            if not vk:
+                continue
+            (mods if p.lower() in _HOT_MODS else keys).append(vk)
+        if not keys:
+            return False
+        seq = mods + keys
+        for vk in seq:
+            _send(_key_vk(vk, True, extended=vk in _EXTENDED_VK))
+        time.sleep(0.03)
+        for vk in reversed(seq):
+            _send(_key_vk(vk, False, extended=vk in _EXTENDED_VK))
+        return True
+
     def release_all(self) -> None:
         for b in list(self._held_buttons):
             self.button(b, False)
@@ -584,6 +639,8 @@ class InputInjector:
                 self.key_named(c, down)
         elif k == "t":
             self.type_text(str(msg.get("s", "")))
+        elif k == "hk":
+            self.hotkey(str(msg.get("c", "")))
         elif k == "release":
             self.release_all()
         elif k == "speed":
