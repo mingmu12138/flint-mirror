@@ -13,6 +13,7 @@
   燧镜.exe --shot FILE     启动界面并截图后退出（自检用）
   燧镜.exe --main          强制以主实例身份启动界面
   燧镜.exe --tray          静默进托盘（开机自启用，不弹面板）
+  燧镜.exe --elevated      提权重启后的实例：等父进程放锁再接管，直接回面板
 """
 
 from __future__ import annotations
@@ -154,11 +155,15 @@ def main() -> int:
             or "--rec-check" in args or "--replay-check" in args or "--audio-check" in args):
         return run_gui()
 
-    # 3) 开机自启：静默进托盘，不弹面板
+    # 3) 提权重启：直接回到面板（子进程会等父进程放锁，见 gui.run）
+    if "--elevated" in args:
+        return run_gui()
+
+    # 4) 开机自启：静默进托盘，不弹面板
     if "--tray" in args:
         return run_gui(False)
 
-    # 4) 默认：双击 = 打开面板（不再直接切分辨率，避免误触）
+    # 5) 默认：双击 = 打开面板（不再直接切分辨率，避免误触）
     from core import ipc
 
     if ipc.instance_running():
