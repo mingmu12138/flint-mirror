@@ -115,6 +115,12 @@ class RemoteServer:
         # 输入走单独一条 WebSocket：它排在视频流后面就会一起堵，
         # 带宽一满手指就「失灵」，所以必须分道
         self._in_clients: set[web.WebSocketResponse] = set()
+        # 声音再单独一条：包多、不能等关键帧，跟输入通道同构
+        self._a_clients: dict[web.WebSocketResponse, asyncio.Queue] = {}
+        self._audio = None
+        self._a_lock = threading.Lock()
+        self._target_h = 0         # 0 = 原画，其余按高度缩放
+        self._size = (0, 0)        # 当前实际推出去的尺寸
         self._cur_hid = 0          # 已经发过的光标位图，换光标了才重发
         self._web_until = 0.0      # 临时放开浏览器的截止时间（调试用）
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -188,11 +194,20 @@ class RemoteServer:
             w, h = cam.size
             if self.scale != 1.0:
                 w, h = int(w * self.scale) // 2 * 2, int(h * self.scale) // 2 * 2
-            self._size = (w, h)
+            # 页面要的「720p / 540p」只影响输出高度，采集仍是原画，
+            # 缩放交给 ffmpeg（-vf scale），Python 这边只改输出尺寸
+            tw, th = w, h
+            if self._target_h and self._target_h < h:
+                th = self._target_h // 2 * 2
+                tw = max(2, int(round(w * th / h)) // 2 * 2)
+            self._size = (tw, th)
             self._enc = H264Encoder(
-                w, h, self.fps, bitrate=self.bitrate, on_access_unit=self._on_au
+                w, h, self.fps, bitrate=self.bitrate, on_access_unit=self._on_au,
+                scale_to=(tw, th) if (tw, th) != (w, h) else None,
             ).start()
-            self._notify(f"已开始推流 {w}x{h}@{self.fps}")
+            self._notify(f"已开始推流 {tw}x{th}@{self.fps}"
+                         + ("" if (tw, th) == (w, h) else f"（原画 {w}x{h}）"))
+            self._broadcast_text({"type": "size", "w": tw, "h": th})
 
             black_at = 0.0     # 这一轮全黑是从什么时候开始的
             told_black = False
@@ -275,17 +290,91 @@ class RemoteServer:
             return b"\x00\x00\x00\x01" + self._sps + b"\x00\x00\x00\x01" + self._pps + au
         return au
 
+    @staticmethod
+    def _put(q: asyncio.Queue, item):
+        """只留最新的：满就丢最旧的。积压比丢一帧更难受。"""
+        while q.full():
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        try:
+            q.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
     def _broadcast(self, au: bytes):
         for q in self._clients.values():
-            if q.full():
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
+            self._put(q, au)
+
+    def _broadcast_text(self, obj: dict):
+        """给视频通道插一条控制消息（比如换了分辨率）。"""
+        text = json.dumps(obj)
+        for q in self._clients.values():
+            self._put(q, text)
+
+    def _broadcast_audio(self, data: bytes):
+        for q in self._a_clients.values():
+            self._put(q, data)
+
+    # ---------- 声音通道 ----------
+    def _start_audio(self):
+        """起采集线程；已经在跑就直接复用。放在执行器里调，别堵事件循环。"""
+        with self._a_lock:
+            audio = self._audio
+            if audio is not None and audio.running:
+                return audio
+            from .audio import LoopbackAudio
+
+            def on_pcm(data: bytes):
+                if self._loop:
+                    self._loop.call_soon_threadsafe(self._broadcast_audio, data)
+
+            audio = LoopbackAudio(on_pcm)
+            audio.start()          # 起不来会在这里抛，带人话原因
+            self._audio = audio
+            self._notify(f"电脑声音已接入（{audio.label}）")
+            return audio
+
+    def _stop_audio(self):
+        with self._a_lock:
+            audio, self._audio = self._audio, None
+        if audio is not None:
+            audio.stop()
+            self._notify("电脑声音已停止")
+
+    # ---------- 分辨率切换 ----------
+    def _handle_msg(self, obj) -> bool:
+        """拦一层再转给注入器：{k:"q"} 是改推流分辨率，不是键鼠事件。"""
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("k") == "q":
             try:
-                q.put_nowait(au)
-            except asyncio.QueueFull:
+                self._set_quality(int(obj.get("h") or 0))
+            except Exception:
                 pass
+            return True
+        if self.on_input:
+            try:
+                self.on_input(obj)
+            except Exception:
+                pass
+        return True
+
+    def _set_quality(self, height: int):
+        """换输出高度：重启编码管线。原画传 0。"""
+        height = max(0, min(2160, int(height)))
+        if height == self._target_h:
+            return
+        self._target_h = height
+
+        def work():
+            self._stop_pipeline()
+            time.sleep(0.2)
+            if self._clients:
+                self._start_pipeline()
+
+        threading.Thread(target=work, daemon=True, name="yj-quality").start()
 
     # ---------- HTTP / WS ----------
     async def _index(self, request: web.Request) -> web.Response:
@@ -320,6 +409,8 @@ class RemoteServer:
             return web.Response(status=403, text="连接已失效，重新连一次")
         if request.query.get("ch") == "in":
             return await self._ws_input(request)
+        if request.query.get("ch") == "a":
+            return await self._ws_audio(request)
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0, compress=False)
         await ws.prepare(request)
 
@@ -337,28 +428,31 @@ class RemoteServer:
         try:
             # 采集线程刚起来时尺寸还没探测完，等最多 0.6 秒再报，别给 0x0
             for _ in range(20):
-                if getattr(self, "_size", None):
+                if self._size[0] and self._size[1]:
                     break
                 await asyncio.sleep(0.03)
-            w, h = getattr(self, "_size", (0, 0))
+            w, h = self._size
             await ws.send_str(json.dumps({"type": "hello", "w": w, "h": h, "fps": self.fps}))
         except Exception:
             pass
 
         async def read_input():
             async for msg in ws:
-                if msg.type == WSMsgType.TEXT and self.on_input:
+                if msg.type == WSMsgType.TEXT:
                     try:
-                        self.on_input(json.loads(msg.data))
+                        self._handle_msg(json.loads(msg.data))
                     except Exception:
                         pass
 
         reader = asyncio.create_task(read_input())
         try:
             while True:
-                au = await q.get()
-                await ws.send_bytes(au)
-                self.frames_sent += 1
+                item = await q.get()
+                if isinstance(item, str):          # 控制消息：尺寸变了之类
+                    await ws.send_str(item)
+                else:
+                    await ws.send_bytes(item)
+                    self.frames_sent += 1
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
@@ -389,9 +483,9 @@ class RemoteServer:
         self._in_clients.add(ws)
         try:
             async for msg in ws:
-                if msg.type == WSMsgType.TEXT and self.on_input:
+                if msg.type == WSMsgType.TEXT:
                     try:
-                        self.on_input(json.loads(msg.data))
+                        self._handle_msg(json.loads(msg.data))
                     except Exception:
                         pass
         except (ConnectionResetError, asyncio.CancelledError):
@@ -404,6 +498,50 @@ class RemoteServer:
                 except Exception:
                     pass
         return ws
+
+    async def _ws_audio(self, request: web.Request) -> web.WebSocketResponse:
+        """声音通道：只往下推 PCM，手机端不做解码，直接塞进 AudioContext。"""
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0, compress=False)
+        await ws.prepare(request)
+
+        loop = asyncio.get_running_loop()
+        try:
+            audio = await loop.run_in_executor(None, self._start_audio)
+        except Exception as e:                       # noqa: BLE001
+            # 起不来就明说，别让手机端对着静音猜是不是自己按错了
+            try:
+                await ws.send_str(json.dumps({"type": "aerr", "msg": str(e)}))
+                await ws.close()
+            except Exception:
+                pass
+            return ws
+
+        q: asyncio.Queue = asyncio.Queue(maxsize=8)
+        self._a_clients[ws] = q
+        try:
+            await ws.send_str(json.dumps({"type": "ahead", "rate": audio.rate,
+                                          "ch": audio.channels, "ms": audio.chunk_ms}))
+            sender = asyncio.create_task(self._audio_pump(ws, q))
+            try:
+                async for _ in ws:                   # 只用来感知断开
+                    pass
+            finally:
+                sender.cancel()
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            self._a_clients.pop(ws, None)
+            if not self._a_clients:
+                await loop.run_in_executor(None, self._stop_audio)
+        return ws
+
+    async def _audio_pump(self, ws: web.WebSocketResponse, q: asyncio.Queue):
+        try:
+            while True:
+                data = await q.get()
+                await ws.send_bytes(data)
+        except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
+            pass
 
     async def _cursor_loop(self):
         """把光标位置（以及系统光标长什么样）发给手机。
@@ -519,6 +657,8 @@ class RemoteServer:
             self._stop.set()
             self._cur_task.cancel()
             self._guard_task.cancel()
+            self._stop_audio()
+            self._stop_pipeline()
             await runner.cleanup()
 
     def stop(self):
