@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.15.5"
+APP_VERSION = "v1.15.6"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -18955,7 +18955,7 @@ class MainWindow(QtWidgets.QWidget):
             self,
             "需要管理员权限",
             "游戏是管理员权限在跑时，燧镜不是管理员就读不到它的帧。\n\n"
-            "现在以管理员身份重启燧镜吗？（重启后静默待在托盘，双击图标再开面板）",
+            "现在以管理员身份重启燧镜吗？（重启后会以管理员身份回到面板）",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         )
         if ret != QtWidgets.QMessageBox.Yes:
@@ -19488,11 +19488,11 @@ class MainWindow(QtWidgets.QWidget):
                 self,
                 "需要管理员权限",
                 "ACE 的扫描进程是以 SYSTEM 运行的，改它的优先级需要管理员权限。\n\n"
-                "现在以管理员身份重启燧镜吗？（重启后会静默待在托盘，双击图标再打开面板）",
+                "现在以管理员身份重启燧镜吗？（重启后会以管理员身份回到面板，并接着限制 ACE 扫盘）",
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             )
             if ret == QtWidgets.QMessageBox.Yes:
-                if ace.relaunch_as_admin():
+                if ace.relaunch_as_admin(after="--ace-apply"):
                     self._quitting = True
                     QtWidgets.QApplication.quit()
                 else:
@@ -20542,19 +20542,44 @@ def _keep_tray_visible() -> None:
         pass
 
 
+def _acquire_mutex(wait_s: float = 0.0):
+    """抢单实例锁；wait_s > 0 时，锁被占就等它释放再抢。
+
+    提权重启时父进程还在退（aboutToQuit 要停工具、关模组），子进程要是
+    抢不到锁就退出，用户看到的就是「UAC 点完同意，程序反而没了」。给它
+    一段等待窗口，父进程一退就能接上。
+    """
+    handle = ipc.acquire_mutex()
+    end = time.time() + max(0.0, wait_s)
+    while handle is None and time.time() < end:
+        time.sleep(0.4)
+        handle = ipc.acquire_mutex()
+    return handle
+
+
 def run(show_panel: bool = True) -> int:
     """启动完整界面（主实例）。show_panel=False 时静默进托盘。"""
-    mutex = ipc.acquire_mutex()
+    elevated = "--elevated" in sys.argv
+    mutex = _acquire_mutex(25.0 if elevated else 0.0)
     if mutex is None:
         # 自检模式：无视已有实例，照常起界面（自检进程短命，不会常驻抢窗口）
         if any(flag in sys.argv for flag in ("--shot", "--shot-page", "--shot-settings", "--shot-about", "--rec-check", "--replay-check", "--audio-check", "--fps-check", "--main")):
             pass
+        elif elevated:
+            # 等到头还没放开，说明确实有别的实例在跑
+            log.warning("提权实例等了 25 秒仍没拿到单实例锁，改为请求已有实例打开面板")
+            ipc.send_command("show")
+            return 0
         elif "--tray" in sys.argv:
+            log.info("已有实例在运行，静默启动直接退出（不占托盘）")
             return 0
         else:
             # 已有实例时只请求打开面板，绝不顺手切分辨率
             ipc.send_command("show")
             return 0
+
+    if elevated:
+        log.info("已以管理员身份启动（提权实例，pid=%s）", os.getpid())
 
     ipc.clear_command()
 
@@ -20851,6 +20876,10 @@ def run(show_panel: bool = True) -> int:
             app.quit()
 
         QTimer.singleShot(900, _grab_about)
+
+    # 提权重启后把刚才没做完的事接着做完（点「限制 ACE 扫盘」→UAC→在这里压）
+    if "--ace-apply" in sys.argv:
+        QTimer.singleShot(1500, lambda: win.ace_apply())
 
     return app.exec()
 
