@@ -44,6 +44,21 @@ def hold() -> bool:
         return False
 
 
+def hold_system() -> bool:
+    """只按住「别睡」，不点亮屏幕：显示器该关还关，整机不会进睡眠。
+
+    远镜服务开着期间用这个——手机要连的时候服务得活着，但没必要让屏幕
+    整晚亮着烧面板。
+    """
+    if not IS_WIN:
+        return False
+    try:
+        return bool(_k32.SetThreadExecutionState(
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED))
+    except Exception:
+        return False
+
+
 def release() -> bool:
     """松开，恢复系统默认的空闲休眠行为。"""
     if not IS_WIN:
@@ -104,15 +119,39 @@ def kick(seconds: float = 8.0) -> None:
         pass
 
 
+def desktop_name() -> str:
+    """当前输入桌面的名字：没锁是 "Default"，锁了是 "Winlogon"。"""
+    if not IS_WIN:
+        return "Default"
+    h = _u32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        need = ctypes.c_ulong(0)
+        if _u32.GetUserObjectInformationW(
+                h, 2, buf, ctypes.sizeof(buf), ctypes.byref(need)):
+            return buf.value
+        return ""
+    finally:
+        _u32.CloseDesktop(h)
+
+
 def locked() -> bool:
     """当前会话是不是锁屏了。
 
-    锁屏后输入桌面会换成 Winlogon，普通进程打不开它，OpenInputDesktop 拿不到句柄。
+    锁屏后输入桌面会换成 Winlogon。这里按名字判断，**不能按「能不能打开」**：
+    燧镜是提权跑的，管理员身份能打开 Winlogon 桌面，老判据会一直说「没锁」，
+    手机端就对着黑屏干等，连「电脑锁了」这句话都收不到。
     """
     if not IS_WIN:
         return False
+    name = desktop_name()
+    if name:
+        return name.lower() != "default"
+    # 名字都拿不到：退回到「打不开就是锁了」
     try:
-        h = _u32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_READOBJECTS
+        h = _u32.OpenInputDesktop(0, False, 0x0100)
         if not h:
             return True
         _u32.CloseDesktop(h)
