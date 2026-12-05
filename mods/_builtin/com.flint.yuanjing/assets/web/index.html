@@ -72,7 +72,7 @@
      这样盖住的地方照样能点桌面、能拖视角 */
   #pad { position: fixed; inset: 0; z-index: 5; display: none; pointer-events: none; }
   #pad.on { display: block; }
-  #stick, #mpad, #pads .pbtn, #padtop, #padsheet.on, #gainSheet.on, #gyroSheet.on {
+  #stick, #mpad, #pads .pbtn, #padtop, #padsheet.on, #gear, #setSheet.on {
     pointer-events: auto;
   }
   #pad, #pad * { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
@@ -136,38 +136,100 @@
   #mpad.act #mdot { transition: none; }
   #mpad.limit { border-color: rgba(255,190,120,.95); }
 
-  #gainSheet, #gyroSheet {
-    position: fixed; inset: 0; z-index: 9; display: none;
-    background: rgba(3,6,10,.5); backdrop-filter: blur(6px);
+  /* 设置：一颗小齿轮挂在右上角，只占它自己那一小块，画面该点点该拖拖 */
+  #gear {
+    position: fixed; right: 8px; top: calc(8px + env(safe-area-inset-top, 0));
+    width: 34px; height: 34px; border-radius: 50%; z-index: 9; padding: 0;
+    font-size: 15px; line-height: 1; color: #d8e2f2;
+    border: 1px solid rgba(255,255,255,.16); background: rgba(14,18,26,.42);
+    backdrop-filter: blur(8px); opacity: .62;
+    display: none;
   }
-  #gainSheet.on, #gyroSheet.on { display: flex; align-items: center; justify-content: center; }
-  #gainSheet .box, #gyroSheet .box {
-    width: min(88vw, 380px); padding: 18px 16px 14px; border-radius: 20px;
+  #gear.on { display: block; }
+  #gear:active { opacity: 1; }
+  #gear.open { background: rgba(70,150,235,.6); border-color: rgba(160,210,255,.8); opacity: 1; }
+
+  /* 快捷键：挂在齿轮下面竖排，点一下把组合键发给电脑，别的地方不吃触摸 */
+  #hkRow {
+    position: fixed; right: 8px; top: calc(50px + env(safe-area-inset-top, 0));
+    display: none; flex-direction: column; gap: 6px; z-index: 9;
+  }
+  #hkRow.on { display: flex; }
+  #hkRow button {
+    width: 34px; height: 34px; border-radius: 50%; padding: 0;
+    font-size: 11px; line-height: 1; color: #d8e2f2; overflow: hidden;
+    border: 1px solid rgba(255,255,255,.16); background: rgba(14,18,26,.42);
+    backdrop-filter: blur(8px); opacity: .62; pointer-events: auto;
+  }
+  #hkRow button:active { opacity: 1; background: rgba(70,150,235,.62); }
+  #setSheet .hkrow {
+    display: flex; align-items: center; gap: 8px; margin: 6px 0;
+    padding: 7px 10px; border-radius: 12px;
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
+  }
+  #setSheet .hkrow .hn { flex: 0 0 auto; font-size: 13px; color: #e8eefb; }
+  #setSheet .hkrow .hc {
+    flex: 1 1 auto; font-size: 11px; color: rgba(255,255,255,.55);
+    text-align: right; font-family: ui-monospace, Consolas, monospace;
+  }
+  #setSheet .hkrow .hd2 {
+    flex: 0 0 auto; height: 26px; padding: 0 9px; border-radius: 13px;
+    font-size: 11px; color: #ffb9b9;
+    border: 1px solid rgba(255,120,120,.35); background: rgba(255,90,90,.14);
+  }
+  #setSheet .hkin {
+    display: flex; gap: 6px; margin-top: 8px;
+  }
+  #setSheet .hkin input { min-width: 0; flex: 1 1 0; }
+  #setSheet input[type=text] {
+    height: 34px; padding: 0 10px; border-radius: 10px; font-size: 12px;
+    color: #e8eefb; background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.18); outline: none;
+  }
+  #setSheet input[type=text]::placeholder { color: rgba(255,255,255,.35); }
+
+  #setSheet {
+    position: fixed; inset: 0; z-index: 11; display: none;
+    background: rgba(3,6,10,.55); backdrop-filter: blur(8px);
+  }
+  #setSheet.on { display: flex; align-items: center; justify-content: center; }
+  #setSheet .card {
+    width: min(92vw, 420px); max-height: 84vh; overflow: auto;
+    padding: 14px 14px 18px; border-radius: 20px;
     background: linear-gradient(160deg, rgba(255,255,255,.15), rgba(255,255,255,.06));
     border: 1px solid rgba(255,255,255,.22); color: #e8eefb; font-size: 13px;
     box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.35);
   }
-  #gainSheet h3, #gyroSheet h3 { font-size: 15px; font-weight: 600; }
-  #gainSheet .gv, #gyroSheet .gv { display: flex; align-items: baseline; gap: 9px; margin: 10px 0 2px; }
-  #gainSheet .gv b, #gyroSheet .gv b {
-    font-size: 26px; font-weight: 600; color: #bfe6ff; letter-spacing: .5px;
+  #setSheet .hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  #setSheet .hd b { font-size: 15px; font-weight: 600; }
+  #setSheet .hd button {
+    height: 30px; padding: 0 12px; border-radius: 15px; font-size: 12px; color: #dfe8ff;
+    background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2);
   }
-  #gainSheet .gv span, #gyroSheet .gv span { font-size: 11px; color: rgba(255,255,255,.5); }
-  #gRange, #gyRange { width: 100%; height: 34px; margin: 0; accent-color: #5aa9ff; }
-  #gainSheet .chips, #gyroSheet .chips { display: flex; gap: 8px; margin-top: 4px; }
-  #gainSheet .chips button, #gyroSheet .chips button {
+  #setSheet .sec { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.1); }
+  #setSheet .sec:first-of-type { border-top: 0; }
+  #setSheet .t { font-size: 11px; letter-spacing: 1px; color: rgba(255,255,255,.5); margin-bottom: 8px; }
+  #setSheet .r2 { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+  #setSheet .r2 b { font-size: 18px; color: #bfe6ff; font-weight: 600; }
+  #setSheet .tip { font-size: 11px; color: rgba(255,255,255,.42); margin-top: 6px; line-height: 1.5; }
+  #setSheet input[type=range] { width: 100%; height: 30px; margin: 2px 0; accent-color: #5aa9ff; }
+  #setSheet .chips { display: flex; gap: 7px; margin-top: 6px; }
+  #setSheet .chips button {
     flex: 1; height: 34px; border-radius: 10px; font-size: 12px; color: #eaf2ff;
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
-  #gainSheet .chips button.on, #gyroSheet .chips button.on {
-    background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85);
-  }
-  #gainSheet .row, #gyroSheet .row { margin-top: 12px; display: flex; gap: 8px; }
-  #gainSheet .row button, #gyroSheet .row button {
-    flex: 1; width: 100%; height: 40px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
+  #setSheet .chips button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
+  #setSheet .wide {
+    width: 100%; height: 40px; margin-top: 8px; border-radius: 12px; font-size: 13px; color: #eaf2ff;
     background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
   }
-  #gyroSheet .row button.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
+  #setSheet .wide.on { background: rgba(90,170,250,.45); border-color: rgba(170,215,255,.85); }
+  #setSheet .wide.warn { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+  #setSheet .sw {
+    width: 74px; height: 32px; border-radius: 16px; font-size: 12px; color: #cfd8e6;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+  }
+  #setSheet .sw.on { background: #2b7a4b; border-color: #2b7a4b; color: #fff; }
 
   .pbtn {
     position: absolute; display: flex; align-items: center; justify-content: center;
@@ -236,6 +298,30 @@
   #sleep.on { display: flex; }
   #sleep b { display: block; font-size: 16px; font-weight: 600; margin-bottom: 8px; color: #f2f6ff; }
   #sleep small { display: block; font-size: 12px; color: #8b96a8; margin-top: 6px; }
+
+  /* 第一次进遥控：画面把系统栏全收了，不说一声没人知道退出藏在齿轮里 */
+  #tipExit {
+    position: fixed; inset: 0; z-index: 13; display: none; padding: 20px;
+    align-items: center; justify-content: center;
+    background: rgba(4,8,14,.74); backdrop-filter: blur(6px);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  #tipExit.on { display: flex; }
+  #tipExit .card {
+    width: 100%; max-width: 320px; border-radius: 16px; padding: 18px 18px 14px;
+    background: #0f151b; border: 1px solid rgba(44,240,192,.28);
+    box-shadow: 0 18px 50px rgba(0,0,0,.6); color: #dfe8f6; line-height: 1.7;
+  }
+  #tipExit h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: #eaf6f2; }
+  #tipExit p { margin: 0 0 8px; font-size: 13px; color: #b9c6d4; }
+  #tipExit ol { margin: 0 0 10px; padding-left: 18px; font-size: 13px; color: #b9c6d4; }
+  #tipExit li { margin: 4px 0; }
+  #tipExit .k { color: #2cf0c0; font-weight: 600; }
+  #tipExit .foot { margin: 0 0 12px; font-size: 12px; color: #7e8b9c; }
+  #tipExit .ok {
+    width: 100%; height: 42px; border-radius: 12px; border: 0; font-size: 14px;
+    font-weight: 600; background: #2cf0c0; color: #04211a;
+  }
 </style>
 </head>
 <body>
@@ -270,8 +356,6 @@
   <div id="padtop">
     <button id="pEdit">编辑</button>
     <button id="pPreset">FPS</button>
-    <button id="pGain" style="display:none">灵敏 3.0×</button>
-    <button id="pGyro">陀螺关</button>
     <button id="pAdd">＋</button>
     <button id="pClose">收</button>
   </div>
@@ -290,37 +374,104 @@
       </div>
     </div>
   </div>
-  <div id="gainSheet">
-    <div class="box">
-      <h3>拖动区灵敏度</h3>
-      <div class="gv"><b id="gVal">3.0×</b><span>手指移 1 像素，光标移这么多</span></div>
-      <input id="gRange" type="range" min="10" max="120" step="5" value="30">
-      <div class="chips">
-        <button data-g="1.5">1.5×</button>
-        <button data-g="3">3×</button>
-        <button data-g="5">5×</button>
-        <button data-g="8">8×</button>
-        <button data-g="12">12×</button>
+</div>
+
+<div id="setSheet">
+  <div class="card">
+      <div class="hd"><b>远镜设置</b><button id="sClose">关上</button></div>
+
+      <div class="sec">
+        <div class="t">画面</div>
+        <div class="chips" id="sRes">
+          <button data-h="0">原画</button>
+          <button data-h="1080">1080p</button>
+          <button data-h="720">720p</button>
+          <button data-h="540">540p</button>
+        </div>
+        <div class="tip">网不卡就原画；卡就往下挑一档，改完画面会重连一下。</div>
       </div>
-      <div class="row"><button id="gDone">好了</button></div>
-    </div>
+
+      <div class="sec">
+        <div class="t">摇杆</div>
+        <div class="r2"><span>拖动区灵敏度</span><b id="sGainV">3.0×</b></div>
+        <input id="sGain" type="range" min="10" max="120" step="5" value="30">
+        <div class="chips" id="sGainChips">
+          <button data-g="1.5">1.5×</button>
+          <button data-g="3">3×</button>
+          <button data-g="5">5×</button>
+          <button data-g="8">8×</button>
+          <button data-g="12">12×</button>
+        </div>
+        <button id="sMode" class="wide">摇杆：WASD</button>
+      </div>
+
+      <div class="sec">
+        <div class="t">陀螺仪</div>
+        <div class="r2"><span>瞄准</span><button id="sGyro" class="sw">关</button></div>
+        <div class="r2"><span>倍数</span><b id="sGyV">1.5×</b></div>
+        <input id="sGy" type="range" min="5" max="40" step="1" value="15">
+        <div class="chips" id="sGyChips">
+          <button data-gy="1">1×</button>
+          <button data-gy="1.5">1.5×</button>
+          <button data-gy="2.5">2.5×</button>
+          <button data-gy="4">4×</button>
+        </div>
+        <button id="sGyFlip" class="wide">方向反了</button>
+      </div>
+
+      <div class="sec">
+        <div class="t">触感</div>
+        <div class="chips" id="sVib">
+          <button data-v="0">关</button>
+          <button data-v="1">弱</button>
+          <button data-v="2">中</button>
+          <button data-v="3">强</button>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="t">电脑声音</div>
+        <div class="r2"><span>收电脑放的声音</span><button id="sAudio" class="sw">关</button></div>
+        <input id="sVol" type="range" min="0" max="100" step="5" value="80">
+        <div class="tip" id="sAStat">还没开</div>
+        <div class="tip">游戏、视频、音乐都能听；电脑不说话筒也没关系，这边只听不外放。</div>
+      </div>
+
+      <div class="sec">
+        <div class="t">快捷键</div>
+        <div id="sHkList"><div class="tip">还没有。下面填个名字和组合键，加进去就能一键发。</div></div>
+        <div class="hkin">
+          <input id="sHkN" type="text" placeholder="名字，如 静音" maxlength="6">
+          <input id="sHkC" type="text" placeholder="ctrl+shift+s" maxlength="24">
+        </div>
+        <button id="sHkAdd" class="wide">加这个快捷键</button>
+        <div class="tip">写法：ctrl / shift / alt / win 加一个键，例如 ctrl+shift+s、alt+f4、f12、printscreen。加好后画面右侧齿轮下面会多一颗小圆钮，玩的时候点它就等于在电脑上按这串键。</div>
+      </div>
+
+      <div class="sec">
+        <div class="t">连接</div>
+        <button id="sRotate" class="wide">横竖屏对调</button>
+        <button id="sReload" class="wide">重连（同一个电脑）</button>
+        <button id="sPick" class="wide">换电脑（重扫码）</button>
+        <button id="sQuit" class="wide warn">退出远镜</button>
+      </div>
   </div>
-  <div id="gyroSheet">
-    <div class="box">
-      <h3>陀螺仪瞄准</h3>
-      <div class="gv"><b id="gyVal">1.5×</b><span>手腕转 90°，准星大约扫过半屏</span></div>
-      <input id="gyRange" type="range" min="5" max="40" step="1" value="15">
-      <div class="chips">
-        <button data-gy="1">1×</button>
-        <button data-gy="1.5">1.5×</button>
-        <button data-gy="2.5">2.5×</button>
-        <button data-gy="4">4×</button>
-      </div>
-      <div class="row">
-        <button id="gyFlip">方向反了</button>
-        <button id="gyDone">好了</button>
-      </div>
-    </div>
+</div>
+
+<button id="gear" title="设置">⚙</button>
+<div id="hkRow"></div>
+
+<div id="tipExit">
+  <div class="card">
+    <h3>先说怎么退出</h3>
+    <p>遥控画面把手机的状态栏和手势区都收起来了，退出不走系统键：</p>
+    <ol>
+      <li>点画面右边的 <span class="k">⚙</span> 打开设置</li>
+      <li>点 <span class="k">退出远镜</span>，回到燧镜主页</li>
+      <li>要关掉整个 App，在燧镜主页点 <span class="k">⚙</span> → <span class="k">退出 App</span></li>
+    </ol>
+    <p class="foot">想临时叫回系统栏：从屏幕最下沿往上滑一下，过会儿自己收回去。</p>
+    <button class="ok" id="tipOk">知道了</button>
   </div>
 </div>
 
@@ -358,6 +509,19 @@
   const codebox = document.getElementById("codebox");
   const codeInput = document.getElementById("code");
   const goBtn = document.getElementById("go");
+
+  // 第一次进遥控才弹：退出这条路藏在齿轮里，不提示容易被全屏困住
+  const tipExit = document.getElementById("tipExit");
+  let tipSeen = localStorage.getItem("yj_exit_tip") === "1";
+  function tipOnce() {
+    if (tipSeen) return;
+    tipSeen = true;
+    tipExit.classList.add("on");
+  }
+  document.getElementById("tipOk").onclick = () => {
+    tipExit.classList.remove("on");
+    localStorage.setItem("yj_exit_tip", "1");
+  };
 
   const params = new URLSearchParams(location.search);
   let token = params.get("t") || "";
@@ -444,10 +608,26 @@
       canvas.width = vw; canvas.height = vh;
       layout();
       cover.style.display = "none";
+      tipOnce();          // 画面真的出来了再讲退出的事
     }
     try { ctx.drawImage(frame, 0, 0); } catch (e) { /* 尺寸变化等，忽略一帧 */ }
     frame.close();
     frames++;
+  }
+
+  // 服务端换了推流分辨率：老解码器认不了新尺寸，丢掉重建，画布跟着换
+  function resetVideo(w, h) {
+    if (w && h) {
+      vw = w; vh = h;
+      canvas.width = vw; canvas.height = vh;
+      layout();
+    }
+    if (decoder) {
+      try { decoder.close(); } catch (_) {}
+      decoder = null;
+    }
+    configured = false;
+    ts = 0;
   }
 
   function handleBinary(buf) {
@@ -471,6 +651,244 @@
     }));
   }
 
+  // ---------- 画面清晰度 ----------
+  // 只改输出高度（0 = 原画）。服务端会重启编码管线，随后回一条 size，
+  // 手机这边据此重建解码器——H.264 换了分辨率不能硬喂老解码器。
+  let resH = Number(localStorage.getItem("yj_res") || 0) || 0;
+  function setRes(h) {
+    resH = Math.max(0, Number(h) || 0);
+    localStorage.setItem("yj_res", String(resH));
+    sendInput({ k: "q", h: resH });
+    syncSet();
+  }
+
+  // ---------- 电脑声音 ----------
+  // 服务端抓的是默认输出设备的回环，直接推 s16le PCM（约 1.5 Mbps），
+  // 手机端不解码，塞进 AudioContext 按点播。
+  function loadAudioSet() {
+    try {
+      const j = JSON.parse(localStorage.getItem("yj_audio") || "null");
+      if (j) {
+        const v = Number(j.vol);
+        return { on: !!j.on, vol: (v >= 0 && v <= 1) ? v : 0.8 };
+      }
+    } catch (_) {}
+    return { on: true, vol: 0.8 };
+  }
+  let audioSet = loadAudioSet();
+  function audioSave() {
+    try { localStorage.setItem("yj_audio", JSON.stringify(audioSet)); } catch (_) {}
+  }
+
+  let aWs = null, actx = null, again = null, aRate = 48000, aCh = 2;
+  let aNext = 0, aRetry = 0, aPkts = 0, aPeak = 0, aTick = 0;
+
+  function audioStart() {
+    if (aWs || !token) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    let s;
+    try { s = new WebSocket(`${proto}://${location.host}/ws?t=${encodeURIComponent(token)}&ch=a`); }
+    catch (_) { return; }
+    s.binaryType = "arraybuffer";
+    aWs = s;
+    s.onmessage = (ev) => {
+      if (typeof ev.data === "string") {
+        try {
+          const m = JSON.parse(ev.data);
+          if (m.type === "ahead") audioFormat(m.rate, m.ch);
+          else if (m.type === "aerr") {
+            showMsg("电脑声音开不起来：" + (m.msg || ""), true);
+            audioSet.on = false; audioSave(); audioStop(); syncSet();
+          }
+        } catch (_) {}
+        return;
+      }
+      audioPlay(new Int16Array(ev.data));
+    };
+    s.onclose = () => {
+      if (aWs === s) aWs = null;
+      if (audioSet.on) { clearTimeout(aRetry); aRetry = setTimeout(audioStart, 1200); }
+    };
+    s.onerror = () => {};
+  }
+
+  function audioStat(txt) {
+    const el = document.getElementById("sAStat");
+    if (el) el.textContent = txt;
+  }
+
+  // 音频通道必须在「用户那一下」里建或唤醒：安卓 WebView 在没手势时建的
+  // AudioContext 永远停在 suspended，包收得再多也是静音。
+  function ensureCtx(rate) {
+    if (actx) return actx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { audioStat("这个浏览器放不了声音"); return null; }
+    try { actx = new AC({ sampleRate: rate || 48000, latencyHint: "interactive" }); }
+    catch (_) {
+      try { actx = new AC({ sampleRate: rate || 48000 }); }
+      catch (_) {
+        try { actx = new AC(); } catch (_) { actx = null; }
+      }
+    }
+    if (!actx) { audioStat("手机不给开音频通道"); return null; }
+    again = actx.createGain();
+    again.gain.value = audioSet.vol;
+    again.connect(actx.destination);
+    aNext = 0;
+    return actx;
+  }
+
+  /** 挂在手势里：建上下文 + 唤醒，两个都做 */
+  function audioKick() {
+    if (!audioSet.on) return;
+    ensureCtx(aRate);
+    if (actx && actx.state !== "running") actx.resume().catch(() => {});
+  }
+
+  function audioFormat(rate, ch) {
+    aRate = rate || 48000;
+    aCh = (ch === 1) ? 1 : 2;
+    if (!ensureCtx(aRate)) return;
+    if (actx.state !== "running") actx.resume().catch(() => {});
+    audioStat(actx.state === "running" ? "已接通，等电脑出声…" : "点一下屏幕才出声");
+  }
+
+  function audioPlay(i16) {
+    if (!actx || !again) return;
+    aPkts++;
+    const frames = Math.floor(i16.length / aCh);
+    if (!frames) return;
+    const sr = actx.sampleRate || aRate;   // 缓冲跟着上下文走，不跟广播的采样率较劲
+    const buf = actx.createBuffer(aCh, frames, sr);
+    let peak = 0;
+    for (let c = 0; c < aCh; c++) {
+      const dst = buf.getChannelData(c);
+      for (let i = 0, j = c; i < frames; i++, j += aCh) {
+        const v = i16[j] / 32768;
+        dst[i] = v;
+        if (v > peak) peak = v; else if (-v > peak) peak = -v;
+      }
+    }
+    aPeak = aPeak * 0.8 + peak * 0.2;
+    const src = actx.createBufferSource();
+    src.buffer = buf;
+    src.connect(again);
+    const now = actx.currentTime;
+    // 断流（切后台、网卡一下）回来时别把攒下的整段一次放完，重新起 60 ms 缓冲
+    if (aNext < now + 0.02 || aNext > now + 0.6) aNext = now + 0.06;
+    src.start(aNext);
+    aNext += frames / sr;
+    if (++aTick % 12 === 0) {
+      const bars = Math.min(10, Math.round(aPeak * 26));
+      audioStat(`收到 ${aPkts} 包 · 电平 ${"▮".repeat(bars)}${"▯".repeat(10 - bars)}`);
+    }
+  }
+
+  function audioStop() {
+    clearTimeout(aRetry);
+    const s = aWs;
+    aWs = null;
+    if (s) { try { s.close(); } catch (_) {} }
+    if (actx) { try { actx.close(); } catch (_) {} }
+    actx = null; again = null; aNext = 0;
+    aPkts = 0; aPeak = 0; aTick = 0;
+    audioStat("还没开");
+  }
+
+  // 手机那边「必须点一下才能出声」的规矩（自动播放策略），点哪儿都算
+  ["pointerdown", "touchstart"].forEach((ev) => {
+    document.addEventListener(ev, audioKick, true);
+  });
+
+  // ---------- 快捷键：设置里存「名字 + 组合键」，玩的时候点一下就发给电脑 ----------
+  const HK_MAX = 6;
+  let hkReady = false;                       // 连上了才把圆钮露出来
+
+  function loadHk() {
+    try {
+      const j = JSON.parse(localStorage.getItem("yj_keys") || "[]");
+      if (Array.isArray(j)) {
+        return j.filter((x) => x && typeof x.c === "string" && x.c.trim())
+          .slice(0, HK_MAX)
+          .map((x) => ({
+            n: String(x.n || x.c).slice(0, 6),
+            c: String(x.c).trim().slice(0, 24).toLowerCase(),
+          }));
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  let hkList = loadHk();
+  function hkSave() {
+    try { localStorage.setItem("yj_keys", JSON.stringify(hkList)); } catch (_) {}
+  }
+
+  function hkShow(on) {
+    hkReady = !!on;
+    document.getElementById("hkRow").classList.toggle("on", hkReady && hkList.length > 0);
+  }
+
+  function hkPress(c) {
+    if (!c) return;
+    sendInput({ k: "hk", c });
+    buzz();
+  }
+
+  function hkRender() {
+    const row = document.getElementById("hkRow");
+    row.textContent = "";
+    hkList.forEach((it) => {
+      const b = document.createElement("button");
+      b.textContent = it.n.slice(0, 2);
+      b.title = it.n + "  " + it.c;
+      b.onclick = (ev) => { ev.stopPropagation(); hkPress(it.c); };
+      row.appendChild(b);
+    });
+    row.classList.toggle("on", hkReady && hkList.length > 0);
+
+    const box = document.getElementById("sHkList");
+    box.textContent = "";
+    if (!hkList.length) {
+      const d = document.createElement("div");
+      d.className = "tip";
+      d.textContent = "还没有。下面填个名字和组合键，加进去就能一键发。";
+      box.appendChild(d);
+      return;
+    }
+    hkList.forEach((it, i) => {
+      const r = document.createElement("div");
+      r.className = "hkrow";
+      const n = document.createElement("span");
+      n.className = "hn"; n.textContent = it.n;
+      const c = document.createElement("span");
+      c.className = "hc"; c.textContent = it.c;
+      const t = document.createElement("button");
+      t.textContent = "试";
+      t.onclick = () => hkPress(it.c);
+      const d = document.createElement("button");
+      d.className = "hd2"; d.textContent = "删";
+      d.onclick = () => { hkList.splice(i, 1); hkSave(); hkRender(); };
+      r.appendChild(n); r.appendChild(c); r.appendChild(t); r.appendChild(d);
+      box.appendChild(r);
+    });
+  }
+
+  document.getElementById("sHkAdd").onclick = () => {
+    const nIn = document.getElementById("sHkN");
+    const cIn = document.getElementById("sHkC");
+    const c = (cIn.value || "").trim().toLowerCase().replace(/\s+/g, "");
+    if (!c) { showMsg("组合键不能空着", true); return; }
+    if (!/[a-z0-9+\-]/.test(c)) { showMsg("组合键只认字母数字和 +", true); return; }
+    if (hkList.length >= HK_MAX) { showMsg("最多 6 个，先删一个", true); return; }
+    hkList.push({ n: ((nIn.value || "").trim() || c).slice(0, 6), c });
+    hkSave(); hkRender();
+    nIn.value = ""; cIn.value = "";
+    buzz();
+  };
+
+  hkRender();
+
   // ---------- WebSocket ----------
   let retryTimer = null;
   function reconnect(delay = 800) {
@@ -485,12 +903,26 @@
     ws.binaryType = "arraybuffer";
     showMsg("正在连接…");
 
-    ws.onopen = () => { showMsg("已连接"); bar.style.display = "flex"; cover.style.display = "flex"; connectInput(); setTimeout(() => { if (vw) cover.style.display = "none"; }, 1200); };
+    ws.onopen = () => {
+      showMsg("已连接");
+      bar.style.display = "flex";
+      cover.style.display = "flex";
+      gearBtn.classList.add("on");
+      hkShow(true);
+      connectInput();
+      if (audioSet.on) audioStart();
+      setTimeout(() => { if (vw) cover.style.display = "none"; }, 1200);
+    };
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         try {
           const m = JSON.parse(ev.data);
-          if (m.type === "hello") { vw = m.w; vh = m.h; canvas.width = vw; canvas.height = vh; layout(); }
+          if (m.type === "hello") {
+            vw = m.w; vh = m.h;
+            canvas.width = vw; canvas.height = vh; layout();
+            if (resH) sendInput({ k: "q", h: resH });     // 记住上次挑的清晰度
+          }
+          if (m.type === "size") resetVideo(m.w, m.h);    // 换了分辨率：解码器重建
           if (m.type === "sleep") sleepEl.classList.toggle("on", !!m.on);
         } catch (e) {}
         return;
@@ -498,7 +930,17 @@
       bytes += ev.data.byteLength;
       handleBinary(ev.data);
     };
-    ws.onclose = () => { sleepEl.classList.remove("on"); showMsg("已断开，正在重试…", true); bar.style.display = "none"; cover.style.display = "flex"; reconnect(); };
+    ws.onclose = () => {
+      sleepEl.classList.remove("on");
+      showMsg("已断开，正在重试…", true);
+      bar.style.display = "none";
+      gearBtn.classList.remove("on");
+      hkShow(false);
+      closeSet();
+      audioStop();
+      cover.style.display = "flex";
+      reconnect();
+    };
     ws.onerror = () => {};
   }
 
@@ -845,16 +1287,23 @@
   const pPreset = document.getElementById("pPreset");
   const pEdit = document.getElementById("pEdit");
   const pModeBtn = document.getElementById("pMode");
-  const pGain = document.getElementById("pGain");
   const mhintEl = document.querySelector("#mpad .mhint");
-  const gainSheet = document.getElementById("gainSheet");
-  const gRange = document.getElementById("gRange");
-  const gVal = document.getElementById("gVal");
-  const pGyro = document.getElementById("pGyro");
-  const gyroSheet = document.getElementById("gyroSheet");
-  const gyRange = document.getElementById("gyRange");
-  const gyVal = document.getElementById("gyVal");
-  const gyFlip = document.getElementById("gyFlip");
+  // 设置面板里的控件（原来散在屏幕上的「灵敏/陀螺」两个弹层都收进来了）
+  const gearBtn = document.getElementById("gear");
+  const setSheet = document.getElementById("setSheet");
+  const sRes = document.getElementById("sRes");
+  const sGain = document.getElementById("sGain");
+  const sGainV = document.getElementById("sGainV");
+  const sGainChips = document.getElementById("sGainChips");
+  const sMode = document.getElementById("sMode");
+  const sGyro = document.getElementById("sGyro");
+  const sGy = document.getElementById("sGy");
+  const sGyV = document.getElementById("sGyV");
+  const sGyChips = document.getElementById("sGyChips");
+  const sGyFlip = document.getElementById("sGyFlip");
+  const sVib = document.getElementById("sVib");
+  const sAudio = document.getElementById("sAudio");
+  const sVol = document.getElementById("sVol");
 
   // 能绑的键：字母 / 数字 / 修饰 / 功能键 / 鼠标
   const KEY_LIST = [
@@ -908,15 +1357,13 @@
     g = Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, g)) * 10) / 10;
     padState.gain = g;
     savePad();
-    const shown = g.toFixed(1) + "×";
-    pGain.textContent = "灵敏 " + shown;
-    mhintEl.textContent = "拖动转视角 · " + shown;
-    syncGainSheet(g, fromSlider);
+    mhintEl.textContent = "拖动转视角 · " + g.toFixed(1) + "×";
+    syncGain(g, fromSlider);
   }
-  function syncGainSheet(g, skipRange) {
-    gVal.textContent = g.toFixed(1) + "×";
-    if (!skipRange) gRange.value = Math.round(g * 10);
-    gainSheet.querySelectorAll(".chips button").forEach((b) => {
+  function syncGain(g, skipRange) {
+    sGainV.textContent = g.toFixed(1) + "×";
+    if (!skipRange) sGain.value = Math.round(g * 10);
+    sGainChips.querySelectorAll("button").forEach((b) => {
       b.classList.toggle("on", Math.abs(Number(b.dataset.g) - g) < 0.05);
     });
   }
@@ -940,15 +1387,24 @@
         raw.gyro.gain = (gg >= GY_MIN && gg <= GY_MAX) ? gg : DEF_GY;
         raw.gyro.on = !!raw.gyro.on;
         raw.gyro.flip = !!raw.gyro.flip;
-        if (typeof raw.vib !== "boolean") raw.vib = true;
+        // 老版本存的是 true/false，升上来按「中」算
+        raw.vib = vibFrom(raw.vib);
         return raw;
       }
     } catch (_) {}
     return {
-      preset: "fps", mode: "wasd", gain: DEF_GAIN, vib: true,
+      preset: "fps", mode: "wasd", gain: DEF_GAIN, vib: 2,
       gyro: { on: false, gain: DEF_GY, flip: false },
       stick: { x: .03, y: .62 }, keys: presetKeys("fps"),
     };
+  }
+
+  // 触感档位：0 关 / 1 弱 / 2 中 / 3 强
+  function vibFrom(v) {
+    if (v === false || v === 0 || v === "0") return 0;
+    if (v === true) return 2;
+    const n = Number(v);
+    return (n >= 0 && n <= 3) ? Math.round(n) : 2;
   }
 
   let padState = loadPadState();
@@ -958,18 +1414,24 @@
     try { localStorage.setItem("yj_pad_v2", JSON.stringify(padState)); } catch (_) {}
   }
 
-  // 按键按下给一记短震；长按不连震，FPS 里否则会一直抖
-  function buzz(ms) {
-    if (padState.vib === false) return;
+  // 按键按下给一记短震；长按不连震，FPS 里否则会一直抖。
+  // 关/弱/中/强 = 时长 + 振幅两档一起变，新 App 走 vibrate2，
+  // 老 App 只有 vibrate(ms)，那就只按时长降级，手感差别有限但不报错。
+  const VIB_STEPS = [[0, 0], [9, 80], [15, 165], [24, 255]];
+  function buzz() {
+    const lv = vibFrom(padState.vib);
+    if (!lv) return;
+    const [ms, amp] = VIB_STEPS[lv];
     try {
       const b = window.FlintYJ;
+      if (b && b.vibrate2) { b.vibrate2(ms, amp); return; }
       if (b && b.vibrate) { b.vibrate(ms); return; }
     } catch (_) {}
     try { navigator.vibrate && navigator.vibrate(ms); } catch (_) {}
   }
 
   function keySend(k, down) {
-    if (down) buzz(15);
+    if (down) buzz();
     if (k === "l" || k === "r" || k === "m") {
       sendInput({ k: down ? "d" : "u", b: k });
     } else if (k === "wheelU" || k === "wheelD") {
@@ -1003,11 +1465,9 @@
     mpadEl.style.bottom = "auto";
     pPreset.textContent = padState.preset.toUpperCase();
     pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
-    const g = gainNow();
-    pGain.textContent = "灵敏 " + g.toFixed(1) + "×";
-    pGain.style.display = mOn ? "" : "none";
-    mhintEl.textContent = "拖动转视角 · " + g.toFixed(1) + "×";
-    if (gainSheet.classList.contains("on")) syncGainSheet(g);
+    sMode.textContent = padState.mode === "mouse" ? "摇杆：拖动区转视角" : "摇杆：WASD";
+    mhintEl.textContent = "拖动转视角 · " + gainNow().toFixed(1) + "×";
+    if (setSheet.classList.contains("on")) syncGain(gainNow());
     syncGyroBtn();
   }
 
@@ -1237,22 +1697,85 @@
     pModeBtn.textContent = padState.mode === "mouse" ? "摇杆＋拖动区" : "摇杆：WASD";
   };
 
-  function openGainSheet() {
-    syncGainSheet(gainNow());
-    gainSheet.classList.add("on");
+  // ---------- 设置面板 ----------
+  function openSet() {
+    syncSet();
+    setSheet.classList.add("on");
+    gearBtn.classList.add("open");
+    audioKick();                 // 点齿轮这一下就算手势，顺手把音频通道唤醒
   }
-  function closeGainSheet() { gainSheet.classList.remove("on"); }
-  pGain.onclick = () => {
-    if (gainSheet.classList.contains("on")) closeGainSheet(); else openGainSheet();
+  function closeSet() {
+    setSheet.classList.remove("on");
+    gearBtn.classList.remove("open");
+  }
+  gearBtn.onclick = () => {
+    if (setSheet.classList.contains("on")) closeSet(); else openSet();
   };
-  gRange.oninput = () => setGain(Number(gRange.value) / 10, true);
-  gainSheet.querySelectorAll(".chips button").forEach((b) => {
+  document.getElementById("sClose").onclick = closeSet;
+  setSheet.addEventListener("pointerdown", (e) => {
+    if (e.target === setSheet) closeSet();
+  });
+
+  sGain.oninput = () => setGain(Number(sGain.value) / 10, true);
+  sGainChips.querySelectorAll("button").forEach((b) => {
     b.onclick = () => setGain(Number(b.dataset.g));
   });
-  document.getElementById("gDone").onclick = closeGainSheet;
-  gainSheet.addEventListener("pointerdown", (e) => {
-    if (e.target === gainSheet) closeGainSheet();
+  sMode.onclick = () => {
+    padState.mode = padState.mode === "mouse" ? "wasd" : "mouse";
+    savePad(); renderPad();
+    stickRelease(); mpadReset();
+  };
+  sGy.oninput = () => setGy(Number(sGy.value) / 10);
+  sGyChips.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => setGy(Number(b.dataset.gy));
   });
+  sGyFlip.onclick = () => {
+    if (!padState.gyro) padState.gyro = { on: false, gain: DEF_GY, flip: false };
+    padState.gyro.flip = !padState.gyro.flip;
+    savePad(); syncSet();
+  };
+  sGyro.onclick = () => {
+    if (padState.gyro && padState.gyro.on) gyroStop(); else gyroStart();
+    syncSet();
+  };
+  sVib.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      padState.vib = vibFrom(b.dataset.v);
+      savePad(); syncSet();
+      buzz();                          // 当场试一下这一档有多重
+    };
+  });
+  sRes.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => setRes(Number(b.dataset.h));
+  });
+  sAudio.onclick = () => {
+    audioSet.on = !audioSet.on;
+    audioSave();
+    if (audioSet.on) { audioKick(); audioStart(); } else { audioStop(); }
+    syncSet();
+  };
+  sVol.oninput = () => {
+    audioSet.vol = Math.max(0, Math.min(1, Number(sVol.value) / 100));
+    if (again) again.gain.value = audioSet.vol;
+    audioSave();
+  };
+  document.getElementById("sRotate").onclick = () => {
+    const b = window.FlintYJ;
+    if (b && b.rotate) { try { b.rotate(); closeSet(); return; } catch (_) {} }
+    toggleLandscape();
+    closeSet();
+  };
+  document.getElementById("sReload").onclick = () => { location.reload(); };
+  document.getElementById("sPick").onclick = () => {
+    const b = window.FlintYJ;
+    if (b && b.pickComputer) { try { b.pickComputer(); return; } catch (_) {} }
+    location.reload();
+  };
+  document.getElementById("sQuit").onclick = () => {
+    const b = window.FlintYJ;
+    if (b && b.closeRemote) { try { b.closeRemote(); return; } catch (_) {} }
+    location.reload();
+  };
 
   // ---------- 陀螺仪：Java 那边把转角积成微弧度，这里按灵敏度换成像素走 rel ----------
   let gyRaf = 0;
@@ -1327,44 +1850,48 @@
   watchGyroAngle();
   function syncGyroBtn() {
     const on = !!(padState.gyro && padState.gyro.on);
-    pGyro.textContent = on ? ("陀螺 " + gyroNow().toFixed(1) + "×") : "陀螺关";
-    pGyro.classList.toggle("on", on);
-    if (gyroSheet.classList.contains("on")) syncGyroSheet(gyroNow());
+    sGyro.textContent = on ? "开" : "关";
+    sGyro.classList.toggle("on", on);
+    if (setSheet.classList.contains("on")) syncGyro(gyroNow());
   }
-  function syncGyroSheet(g) {
-    gyVal.textContent = g.toFixed(1) + "×";
-    gyRange.value = Math.round(g * 10);
-    gyroSheet.querySelectorAll(".chips button").forEach((b) => {
+  function syncGyro(g) {
+    sGyV.textContent = g.toFixed(1) + "×";
+    sGy.value = Math.round(g * 10);
+    sGyChips.querySelectorAll("button").forEach((b) => {
       b.classList.toggle("on", Math.abs(Number(b.dataset.gy) - g) < 0.05);
     });
-    gyFlip.classList.toggle("on", !!(padState.gyro && padState.gyro.flip));
+    sGyFlip.classList.toggle("on", !!(padState.gyro && padState.gyro.flip));
+    const on = !!(padState.gyro && padState.gyro.on);
+    sGyro.textContent = on ? "开" : "关";
+    sGyro.classList.toggle("on", on);
   }
   function setGy(g) {
     g = Math.round(Math.max(GY_MIN, Math.min(GY_MAX, g)) * 10) / 10;
     if (!padState.gyro) padState.gyro = { on: false, gain: DEF_GY, flip: false };
     padState.gyro.gain = g;
-    savePad(); syncGyroBtn(); syncGyroSheet(g);
+    savePad(); syncGyro(g);
   }
-  function openGyroSheet() { syncGyroSheet(gyroNow()); gyroSheet.classList.add("on"); }
-  function closeGyroSheet() { gyroSheet.classList.remove("on"); }
 
-  pGyro.onclick = () => {
-    if (padState.gyro && padState.gyro.on) { gyroStop(); return; }
-    gyroStart();
-    openGyroSheet();
-  };
-  gyRange.oninput = () => setGy(Number(gyRange.value) / 10);
-  gyroSheet.querySelectorAll(".chips button").forEach((b) => {
-    b.onclick = () => setGy(Number(b.dataset.gy));
-  });
-  gyFlip.onclick = () => {
-    padState.gyro.flip = !padState.gyro.flip;
-    savePad(); syncGyroBtn();
-  };
-  document.getElementById("gyDone").onclick = closeGyroSheet;
-  gyroSheet.addEventListener("pointerdown", (e) => {
-    if (e.target === gyroSheet) closeGyroSheet();
-  });
+  // 面板整体刷新：所有开关、滑条都从状态里读一遍
+  function syncSet() {
+    sRes.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", Number(b.dataset.h) === resH);
+    });
+    syncGain(gainNow());
+    syncGyro(gyroNow());
+    sMode.textContent = padState.mode === "mouse" ? "摇杆：拖动区转视角" : "摇杆：WASD";
+    sVib.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", Number(b.dataset.v) === vibFrom(padState.vib));
+    });
+    sAudio.textContent = audioSet.on ? "开" : "关";
+    sAudio.classList.toggle("on", !!audioSet.on);
+    sVol.value = Math.round(audioSet.vol * 100);
+    const quit = document.getElementById("sQuit");
+    const b = window.FlintYJ;
+    quit.style.display = (b && b.closeRemote) ? "" : "none";
+    // 换电脑要原生弹扫码/地址框，浏览器里没有这条桥就藏起来，别按了没反应
+    document.getElementById("sPick").style.display = (b && b.pickComputer) ? "" : "none";
+  }
 
   pEdit.onclick = () => {
     padEditOn = !padEditOn;
@@ -1387,8 +1914,7 @@
   document.getElementById("pClose").onclick = () => {
     padEl.classList.remove("on");
     bPad.classList.remove("on");
-    closeGainSheet();
-    closeGyroSheet();
+    closeSet();
     gyroStop();
     stickRelease();
     mpadReset();
@@ -1399,7 +1925,7 @@
     padEl.classList.toggle("on", on);
     bPad.classList.toggle("on", on);
     if (!on) {
-      closeGainSheet(); closeGyroSheet(); gyroStop();
+      closeSet(); gyroStop();
       stickRelease(); mpadReset(); releaseAll();
     } else renderPad();
   };
