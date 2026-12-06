@@ -29,6 +29,8 @@ IS_WIN = sys.platform == "win32"
 if IS_WIN:
     _k32 = ctypes.windll.kernel32
     _u32 = ctypes.windll.user32
+    # 快照句柄是 64 位的，不声明返回类型会被当成 int32 截断，拿回来是个废句柄
+    _k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
 else:                        # 非 Windows 上这些调用全是空操作
     _k32 = _u32 = None
 
@@ -138,23 +140,70 @@ def desktop_name() -> str:
 
 
 def locked() -> bool:
-    """当前会话是不是锁屏了。
+    """当前会话是不是真锁屏。UAC 弹窗不算，见 state()。"""
+    return state() == "locked"
 
-    锁屏后输入桌面会换成 Winlogon。这里按名字判断，**不能按「能不能打开」**：
-    燧镜是提权跑的，管理员身份能打开 Winlogon 桌面，老判据会一直说「没锁」，
-    手机端就对着黑屏干等，连「电脑锁了」这句话都收不到。
-    """
+
+TH32CS_SNAPPROCESS = 0x00000002
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", ctypes.c_ulong),
+                ("cntUsage", ctypes.c_ulong),
+                ("th32ProcessID", ctypes.c_ulong),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", ctypes.c_ulong),
+                ("cntThreads", ctypes.c_ulong),
+                ("th32ParentProcessID", ctypes.c_ulong),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_ulong),
+                ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def _proc_running(exe: str) -> bool:
+    """按映像名（含 .exe，不分大小写）看进程在不在。"""
     if not IS_WIN:
         return False
-    name = desktop_name()
-    if name:
-        return name.lower() != "default"
-    # 名字都拿不到：退回到「打不开就是锁了」
-    try:
-        h = _u32.OpenInputDesktop(0, False, 0x0100)
-        if not h:
-            return True
-        _u32.CloseDesktop(h)
+    snap = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == ctypes.c_void_p(-1).value:
         return False
+    try:
+        ent = _PROCESSENTRY32W()
+        ent.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if not _k32.Process32FirstW(snap, ctypes.byref(ent)):
+            return False
+        target = exe.lower()
+        while True:
+            if ent.szExeFile.lower() == target:
+                return True
+            if not _k32.Process32NextW(snap, ctypes.byref(ent)):
+                return False
     except Exception:
         return False
+    finally:
+        _k32.CloseHandle(snap)
+
+
+def state() -> str:
+    """输入桌面现在是哪一种：``default`` / ``locked`` / ``uac``。
+
+    锁屏和 UAC 用的是同一个桌面名（Winlogon），光看名字分不开，而两者的
+    处理完全相反：锁屏只能等用户回来，UAC 是用户正在电脑前点确认框，几秒
+    就回来。分不清就会把 UAC 当成锁屏推给手机，弹一句「电脑锁屏了」。
+    真正的差别在进程：锁屏有 ``LogonUI.exe``，UAC 只有 ``consent.exe``。
+    """
+    if not IS_WIN:
+        return "default"
+    name = desktop_name()
+    if not name:
+        # 名字都拿不到：退回到「打不开就是锁了」
+        h = _u32.OpenInputDesktop(0, False, 0x0100)
+        if not h:
+            return "locked"
+        _u32.CloseDesktop(h)
+        return "default"
+    if name.lower() == "default":
+        return "default"
+    if _proc_running("consent.exe") and not _proc_running("logonui.exe"):
+        return "uac"
+    return "locked"
