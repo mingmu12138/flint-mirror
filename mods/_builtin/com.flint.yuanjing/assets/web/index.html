@@ -391,9 +391,9 @@
 </div>
 <div id="drag">拖拽中</div>
 <div id="sleep">
-  <b>电脑锁屏了</b>
-  画面是黑的，点也没用，因为这边根本收不到。
-  <small>去电脑前解锁，手机这边一秒就恢复，不用重连。</small>
+  <b id="sleepT">电脑锁屏了</b>
+  <span id="sleepD">画面是黑的，点也没用，因为这边根本收不到。</span>
+  <small id="sleepS">去电脑前解锁，手机这边一秒就恢复，不用重连。</small>
 </div>
 
 <div id="pad">
@@ -567,6 +567,22 @@
 
   const canvas = document.getElementById("screen");
   const sleepEl = document.getElementById("sleep");
+  const sleepT = document.getElementById("sleepT");
+  const sleepD = document.getElementById("sleepD");
+  const sleepS = document.getElementById("sleepS");
+  // 锁屏和 UAC 都会把画面顶掉，但对用户来说是完全相反的指令：
+  // 一个是「去电脑前解锁」，一个是「电脑前有人正在点确认框，等一下就好」。
+  function sleepText(uac) {
+    if (uac) {
+      sleepT.textContent = "电脑正在确认管理员权限";
+      sleepD.textContent = "那个框显示在安全桌面上，手机这边抓不到画面，也点不了。";
+      sleepS.textContent = "在电脑前点一下「是」或「否」，画面会自动回来，不用重连。";
+    } else {
+      sleepT.textContent = "电脑锁屏了";
+      sleepD.textContent = "画面是黑的，点也没用，因为这边根本收不到。";
+      sleepS.textContent = "去电脑前解锁，手机这边一秒就恢复，不用重连。";
+    }
+  }
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const hud = document.getElementById("hud");
   const cover = document.getElementById("cover");
@@ -995,7 +1011,10 @@
             if (resH) sendInput({ k: "q", h: resH });     // 记住上次挑的清晰度
           }
           if (m.type === "size") resetVideo(m.w, m.h);    // 换了分辨率：解码器重建
-          if (m.type === "sleep") sleepEl.classList.toggle("on", !!m.on);
+          if (m.type === "sleep") {
+            sleepEl.classList.toggle("on", !!m.on);
+            if (m.on) sleepText(m.reason === "uac");
+          }
           if (m.type === "tip") showMsg(m.msg);
         } catch (e) {}
         return;
