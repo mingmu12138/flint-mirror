@@ -104,7 +104,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.15.6"
+APP_VERSION = "v1.15.7"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -18961,6 +18961,7 @@ class MainWindow(QtWidgets.QWidget):
         if ret != QtWidgets.QMessageBox.Yes:
             return
         if ace.relaunch_as_admin():
+            ipc.release_mutex()  # 先松手，提权实例不用等这边收尾
             self._quitting = True
             QtWidgets.QApplication.quit()
         else:
@@ -19493,6 +19494,7 @@ class MainWindow(QtWidgets.QWidget):
             )
             if ret == QtWidgets.QMessageBox.Yes:
                 if ace.relaunch_as_admin(after="--ace-apply"):
+                    ipc.release_mutex()  # 先松手，提权实例不用等这边收尾
                     self._quitting = True
                     QtWidgets.QApplication.quit()
                 else:
@@ -20560,14 +20562,14 @@ def _acquire_mutex(wait_s: float = 0.0):
 def run(show_panel: bool = True) -> int:
     """启动完整界面（主实例）。show_panel=False 时静默进托盘。"""
     elevated = "--elevated" in sys.argv
-    mutex = _acquire_mutex(25.0 if elevated else 0.0)
+    mutex = _acquire_mutex(60.0 if elevated else 0.0)
     if mutex is None:
         # 自检模式：无视已有实例，照常起界面（自检进程短命，不会常驻抢窗口）
         if any(flag in sys.argv for flag in ("--shot", "--shot-page", "--shot-settings", "--shot-about", "--rec-check", "--replay-check", "--audio-check", "--fps-check", "--main")):
             pass
         elif elevated:
             # 等到头还没放开，说明确实有别的实例在跑
-            log.warning("提权实例等了 25 秒仍没拿到单实例锁，改为请求已有实例打开面板")
+            log.warning("提权实例等了 60 秒仍没拿到单实例锁，改为请求已有实例打开面板")
             ipc.send_command("show")
             return 0
         elif "--tray" in sys.argv:
