@@ -188,13 +188,35 @@ class RemoteServer:
             self._notify("已暂停采集")
 
     # ---------- 采集编码线程 ----------
+    def _rebuild_capture(self, cam):
+        """采集链路断了就换一个新的。
+
+        UAC 安全桌面、锁屏、显示器切换都会让 DXGI 的复制句柄失效，dxcam
+        内部线程拿到 COMError 后直接退出，外面只会一直读到 None——线程看着
+        还活着，画面却永远不会再来。这种时候只能丢掉重建，隔一会儿再试，
+        桌面切回来之后才建得起来。
+        """
+        if cam is not None:
+            try:
+                cam.stop()
+            except Exception:
+                pass
+        for i in range(4):
+            time.sleep(0.6)
+            try:
+                return ScreenCapture(fps=self.fps).start(video_mode=True)
+            except Exception as e:
+                self._notify(f"重建采集失败（第 {i + 1} 次）：{e}")
+        return cam
+
     def _pipeline(self):
         # 有人在看：这条线程活着期间按住「别睡」，屏保和关显示器都不会来。
         # 线程一退（空闲 3 秒 / 用户停掉）这里 finally 就放开，平时该睡照睡。
         awake.hold()
-        cam = ScreenCapture(fps=self.fps).start(video_mode=True)
+        cam = None
         by_idle = False
         try:
+            cam = ScreenCapture(fps=self.fps).start(video_mode=True)
             w, h = cam.size
             if self.scale != 1.0:
                 w, h = int(w * self.scale) // 2 * 2, int(h * self.scale) // 2 * 2
@@ -215,6 +237,7 @@ class RemoteServer:
 
             black_at = 0.0     # 这一轮全黑是从什么时候开始的
             told_black = False
+            no_frame_at = 0.0  # 这一轮读不到帧是从什么时候开始的
             while not self._stop.is_set():
                 if not self._clients:
                     # 最后一个观众走了也别马上停：App 关掉再点开、页面重载，
@@ -229,8 +252,27 @@ class RemoteServer:
                     self._idle_at = 0.0
                 frame = cam.get_latest_frame()
                 if frame is None:
+                    # 起采头一两百毫秒本来就没有帧，给它 3 秒；超过还一直是 None，
+                    # 说明 dxcam 那条线程已经没了（日志里是 ReleaseFrame access loss
+                    # 后紧接着 AcquireNextFrame 报 0x887A0021），得换一个接着采，
+                    # 否则线程活着、帧永远不来，手机重连多少次都是黑的。
+                    if not no_frame_at:
+                        no_frame_at = time.time()
+                    elif time.time() - no_frame_at > 3.0:
+                        no_frame_at = 0.0
+                        self._notify("采集断了，重建采集器")
+                        cam = self._rebuild_capture(cam)
+                        if cam is not None:
+                            try:
+                                if cam.size != (w, h):
+                                    # 换了分辨率就只能整条管线重来，硬喂进去是花屏
+                                    self._notify("采集尺寸变了，重新起推流")
+                                    break
+                            except Exception:
+                                break
                     time.sleep(0.002)
                     continue
+                no_frame_at = 0.0
                 if self.scale != 1.0:
                     import numpy as np
                     frame = np.ascontiguousarray(frame[::2, ::2])
@@ -257,7 +299,8 @@ class RemoteServer:
         finally:
             if self._enc:
                 self._enc.stop()
-            cam.stop()
+            if cam is not None:
+                cam.stop()
             self._enc = None
             awake.release()          # 不看了，把「别睡」放开
             self._idle_at = 0.0
@@ -307,10 +350,10 @@ class RemoteServer:
                 continue
             if not stale_since:
                 stale_since = now
-            # 锁屏之后输入进不到 Winlogon 桌面，叫也没用，只查不白费力气
+            # 锁屏或 UAC 期间输入进不到那个桌面，叫也没用，只查不白费力气
             if now - lock_at > 3.0:
                 try:
-                    is_locked = awake.locked()
+                    is_locked = awake.state() != "default"
                 except Exception:
                     is_locked = False
                 lock_at = now
@@ -662,7 +705,7 @@ class RemoteServer:
                 first = True
                 continue
             try:
-                cur = await loop.run_in_executor(None, awake.locked)
+                cur = await loop.run_in_executor(None, awake.state)
             except Exception:
                 continue
             if first:
@@ -670,17 +713,22 @@ class RemoteServer:
                 # 用户只会以为「远镜坏了」。没锁则不必弹东西。
                 first = False
                 last = cur
-                if not cur:
+                if cur == "default":
                     continue
             elif cur == last:
                 continue
             last = cur
-            data = json.dumps({"type": "sleep", "on": bool(cur)})
+            data = json.dumps({"type": "sleep", "on": cur != "default", "reason": cur})
             await asyncio.gather(
                 *[w.send_str(data) for w in list(self._clients) if not w.closed],
                 return_exceptions=True,
             )
-            self._notify("电脑锁屏了，手机端只能等" if cur else "电脑已解锁，画面恢复")
+            if cur == "locked":
+                self._notify("电脑锁屏了，手机端只能等")
+            elif cur == "uac":
+                self._notify("电脑正在确认管理员权限，画面会自己回来")
+            else:
+                self._notify("电脑已解锁，画面恢复")
 
     def _notify(self, text: str):
         if self.on_state:
