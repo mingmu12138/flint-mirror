@@ -1,7 +1,7 @@
 {
   "id": "com.flint.yuanjing",
   "name": "远镜",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "apiVersion": "1",
   "author": "燧镜",
   "description": "手机看电脑：同一 WiFi 下用燧镜 App 看电脑屏幕、用手机操作鼠标键盘；N 卡 / 核显 / A 卡都出画面；带虚拟摇杆与可自定义悬浮按键，能拿手机跑电脑游戏",
@@ -9,5 +9,10 @@
   "entry": "main.py",
   "minAppVersion": "1.14.3",
   "hidden": true,
-  "permissions": ["ui.page", "notify", "shell", "fs.data"]
+  "permissions": [
+    "ui.page",
+    "notify",
+    "shell",
+    "fs.data"
+  ]
 }
