@@ -77,6 +77,16 @@ def pick_encoder() -> str:
     return _ENC_PICKED
 
 
+def set_encoder(name: str | None):
+    """硬指一个编码器（None 恢复自动探测）。
+
+    给「硬编反复不出码流」的降级用：AMF 哑掉之后再重建还是哑，只能换成
+    libx264 顶上，至少手机能看见画面。
+    """
+    global _ENC_PICKED
+    _ENC_PICKED = name
+
+
 class H264Encoder:
     def __init__(
         self,
