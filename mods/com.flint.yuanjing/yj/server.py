@@ -26,7 +26,7 @@ from aiohttp import web, WSMsgType
 from . import awake
 from .capture import ScreenCapture
 from .config import APP_HDR, APP_KEY, app_dir, lan_ip, res_dir
-from .encoder import H264Encoder
+from .encoder import H264Encoder, set_encoder
 
 WEB_DIR = res_dir() / "web"
 CERT_DIR = app_dir() / "certs"   # 证书得可写，放 exe 旁边而不是打包目录
@@ -135,6 +135,7 @@ class RemoteServer:
         self._last_au = 0.0        # 最近一次编出画面的时刻，叫醒线程看这个
         self._client_since = 0.0   # 第一个观众连上来的时刻（首帧还没到时用）
         self._enc: H264Encoder | None = None
+        self._enc_dead = 0         # 编码器连续几轮不出码流，攒够就降级到软编
 
         self.frames_out = 0
         self.frames_sent = 0
@@ -209,6 +210,13 @@ class RemoteServer:
                 self._notify(f"重建采集失败（第 {i + 1} 次）：{e}")
         return cam
 
+    def _new_encoder(self, w: int, h: int, tw: int, th: int) -> H264Encoder:
+        """按当前的采集/输出尺寸起一个编码器。"""
+        return H264Encoder(
+            w, h, self.fps, bitrate=self.bitrate, on_access_unit=self._on_au,
+            scale_to=(tw, th) if (tw, th) != (w, h) else None,
+        ).start()
+
     def _pipeline(self):
         # 有人在看：这条线程活着期间按住「别睡」，屏保和关显示器都不会来。
         # 线程一退（空闲 3 秒 / 用户停掉）这里 finally 就放开，平时该睡照睡。
@@ -227,17 +235,17 @@ class RemoteServer:
                 th = self._target_h // 2 * 2
                 tw = max(2, int(round(w * th / h)) // 2 * 2)
             self._size = (tw, th)
-            self._enc = H264Encoder(
-                w, h, self.fps, bitrate=self.bitrate, on_access_unit=self._on_au,
-                scale_to=(tw, th) if (tw, th) != (w, h) else None,
-            ).start()
-            self._notify(f"已开始推流 {tw}x{th}@{self.fps}"
+            enc_t0 = time.time()   # 起编时刻：这之后才有 AU 才算活着
+            self._enc = self._new_encoder(w, h, tw, th)
+            self._notify(f"已开始推流 {tw}x{th}@{self.fps} · {self._enc.encoder}"
                          + ("" if (tw, th) == (w, h) else f"（原画 {w}x{h}）"))
             self._broadcast_text({"type": "size", "w": tw, "h": th})
 
             black_at = 0.0     # 这一轮全黑是从什么时候开始的
             told_black = False
             no_frame_at = 0.0  # 这一轮读不到帧是从什么时候开始的
+            fed_at = 0.0       # 上一帧喂进编码器的时刻
+            enc_rebuild_at = 0.0
             while not self._stop.is_set():
                 if not self._clients:
                     # 最后一个观众走了也别马上停：App 关掉再点开、页面重载，
@@ -294,6 +302,34 @@ class RemoteServer:
                 if not self._enc.feed(frame):
                     self._notify("编码器退出")
                     break
+                fed_at = time.time()
+                # 编码器看门狗：帧一直在喂、ffmpeg 进程也没退，却一个码流都不吐。
+                # AMD 的 AMF 在上一个编码会话没被驱动彻底释放时会这样——新会话
+                # 初始化成功、照吃帧、stderr 一片空白、stdout 一个字节都没有，
+                # 手机端就是纯黑加一个还能动的光标。判据用「有没有新 AU」，
+                # 跟采集那条看门狗分开：采集正常但编码哑掉，那条永远不触发。
+                now = time.time()
+                if self._last_au >= enc_t0:
+                    self._enc_dead = 0
+                elif (now - fed_at < 1.0
+                      and now - max(self._last_au, enc_t0) > 3.0
+                      and now - enc_rebuild_at > 2.0):
+                    enc_rebuild_at = now
+                    self._enc_dead += 1
+                    self._notify(f"编码器 {self._enc.encoder} 三秒没出码流，重建")
+                    try:
+                        self._enc.kill_now()
+                    except Exception:
+                        pass
+                    time.sleep(0.8)
+                    if self._enc_dead >= 3 and self._enc.encoder != "libx264":
+                        # 硬编反复哑掉就别再赌了，降级软编至少还能看见画面
+                        set_encoder("libx264")
+                        self._enc_dead = 0
+                        self._notify("硬编码连续不出码流，改用 CPU 软编码")
+                    enc_t0 = time.time()
+                    self._enc = self._new_encoder(w, h, tw, th)
+                    self._notify(f"编码器已重建 · {self._enc.encoder}")
         except Exception as e:  # 采不到屏、显卡异常等，如实报出来
             self._notify(f"推流失败：{e}")
         finally:
@@ -474,7 +510,10 @@ class RemoteServer:
 
         def work():
             self._stop_pipeline()
-            time.sleep(0.2)
+            # 停完不能马上起：GPU 那边的编码会话是进程退出之后才慢慢释放的，
+            # A 卡上 0.2 秒根本不够，新会话会「初始化成功但不出码流」。
+            # 多等这一秒，比事后靠看门狗重建便宜。
+            time.sleep(1.0)
             if self._clients:
                 self._start_pipeline()
 
