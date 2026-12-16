@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 import dxcam
@@ -21,12 +23,37 @@ class ScreenCapture:
         self._cam = None
 
     def start(self, video_mode: bool = True):
+        """起采集。上一轮的实例没被彻底放掉时自己收尸重来。
+
+        dxcam 的 DXCamera 是模块级单例：create() 发现旧实例还在，会把那个
+        「还在跑」的对象直接还回来，紧接着 start() 就抛
+        Capture is already running. Call stop() first.
+        切画质时管线停一秒又起，正好撞上这个窗口——推流线程当场死掉、手机
+        断连重连，用户看到的就是画面卡一下。这里就地 stop+release 再重试，
+        比把异常甩给上层干净。
+        """
         kwargs = dict(device_idx=self.device_idx, output_color="BGRA")
         if self.region is not None:
             kwargs["region"] = self.region
-        self._cam = dxcam.create(**kwargs)
-        self._cam.start(target_fps=self.fps, video_mode=video_mode)
-        return self
+        last: Exception | None = None
+        for attempt in range(3):
+            cam = dxcam.create(**kwargs)
+            try:
+                cam.start(target_fps=self.fps, video_mode=video_mode)
+            except Exception as e:  # noqa: BLE001
+                last = e
+                for op in (getattr(cam, "stop", None), getattr(cam, "release", None)):
+                    try:
+                        if op is not None:
+                            op()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if attempt < 2:
+                    time.sleep(0.3)
+                continue
+            self._cam = cam
+            return self
+        raise last if last is not None else RuntimeError("采集器启动失败")
 
     @property
     def size(self) -> tuple[int, int]:
