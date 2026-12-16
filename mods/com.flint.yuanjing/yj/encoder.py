@@ -6,9 +6,12 @@
 - on_access_unit：从 stdout 读 H.264，按 AUD 切成一帧一帧的访问单元，交给上层推流。
 
 关键编码参数（低延迟来源）：
-  -preset p1 -tune ll    NVENC 最快的低延迟档
+  -preset p4 -tune ll    NVENC 低延迟档。p1 是最快也是画质最差的一档，
+                         p4 在同一个 low-latency 通道里，延迟只多几毫秒
   -bf 0                  不留 B 帧，避免重排序带来的额外帧延迟
-  -rc cbr -bufsize 1M    码率控制窗口压到 1 帧左右，不用等统计收敛
+  -rc cbr -bufsize <码率> 码率控制窗口给满一秒。以前压到 1M，缓冲只有码率的
+                         六分之一，画面一动就没有比特可借，编码器只能抬 QP，
+                         表现出来就是「动一下糊一下、停手就清楚」
   -g <fps>               1 秒一个关键帧，丢帧后最多等 1 秒恢复
 """
 from __future__ import annotations
@@ -96,7 +99,7 @@ class H264Encoder:
         bitrate: int = 8_000_000,
         out_file: str | Path | None = None,
         on_access_unit: Callable[[bytes], None] | None = None,
-        preset: str = "p1",
+        preset: str = "p4",
         scale_to: tuple[int, int] | None = None,
     ):
         if out_file is None and on_access_unit is None:
@@ -132,6 +135,13 @@ class H264Encoder:
     def _build_cmd(self) -> list[str]:
         ff = find_ffmpeg()
         kbps = f"{self.bitrate // 1_000_000}M" if self.bitrate % 1_000_000 == 0 else str(self.bitrate)
+        # VBV 窗口按每秒码率给满：缓冲太小，画面一有变化编码器就没有比特可借，
+        # 只能把 QP 抬上去，糊在眼睛上就是「动一下糊一下」。下限 1M，防止码率配得极低时算出 0。
+        bufsize = f"{max(1, round(self.bitrate / 1_000_000))}M"
+        # 半秒一个 I 帧。丢帧之后 P 链断了只能等 I 帧重对齐，GOP 多长，
+        # 那个「糊」就最长多久。60 帧是 1 秒，太久了；缩到 30 只多几个比特，
+        # 延迟一点都不变（GOP 跟延迟无关，只跟码率和恢复速度有关）。
+        gop = str(max(1, self.fps // 2))
         cmd = [
             ff, "-hide_banner", "-loglevel", "error", "-y" if self.out_file else "-nostdin",
             "-f", "rawvideo", "-pixel_format", "bgra",
@@ -145,25 +155,27 @@ class H264Encoder:
             cmd += [
                 "-c:v", "h264_nvenc",
                 "-preset", self.preset, "-tune", "ll",
-                "-rc", "cbr", "-b:v", kbps, "-maxrate", kbps, "-bufsize", "1M",
-                "-bf", "0", "-g", str(self.fps),
+                "-rc", "cbr", "-b:v", kbps, "-maxrate", kbps, "-bufsize", bufsize,
+                "-bf", "0", "-g", gop,
             ]
         elif enc == "h264_qsv":
             cmd += ["-c:v", "h264_qsv", "-preset", "veryfast",
-                    "-b:v", kbps, "-g", str(self.fps)]
+                    "-b:v", kbps, "-g", gop]
         elif enc == "h264_amf":
             cmd += ["-c:v", "h264_amf", "-quality", "speed",
-                    "-b:v", kbps, "-g", str(self.fps)]
+                    "-b:v", kbps, "-g", gop]
         elif enc == "h264_mf":
-            cmd += ["-c:v", "h264_mf", "-b:v", kbps, "-g", str(self.fps)]
+            cmd += ["-c:v", "h264_mf", "-b:v", kbps, "-g", gop]
         else:
             # 纯软件兜底：核显/独显都没有的机器只能靠 CPU，档位拉到最快
             cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                    "-b:v", kbps, "-g", str(self.fps), "-bf", "0"]
+                    "-b:v", kbps, "-g", gop, "-bf", "0"]
         cmd += ["-pix_fmt", "yuv420p"]
         if self.scale_to:
             sw, sh = self.scale_to
-            cmd[-2:-2] = ["-vf", f"scale={sw}:{sh}:flags=fast_bilinear"]
+            # area 是降采样的正确算法（整块加权平均），fast_bilinear 只取最近邻点，
+            # 1080p 缩到 540p 会同时出现锯齿和糊
+            cmd[-2:-2] = ["-vf", f"scale={sw}:{sh}:flags=area"]
         if self.out_file:
             cmd += ["-movflags", "+faststart", str(self.out_file)]
         else:
