@@ -178,7 +178,6 @@ class RemoteServer:
     def _stop_pipeline(self):
         with self._pipe_lock:
             thread = self._thread
-            self._thread = None
         self._stop.set()
         if thread and thread.is_alive():
             thread.join(timeout=3)
@@ -186,7 +185,16 @@ class RemoteServer:
                 # 采集线程卡在管道写上时，join 会一直等；先杀 ffmpeg 解卡
                 self._enc.kill_now()
                 thread.join(timeout=2)
+            if thread.is_alive():
+                # 还退不掉就说明卡在 dxcam 里面了。这时 self._thread 必须留着，
+                # 否则上层 sleep 完就起第二条线程，两条一起抢同一个 dxcam 单例，
+                # 画面必断。留着它，_start_pipeline 看到活线程会直接返回。
+                self._notify("采集线程没退出，稍后自动重来")
+                return
             self._notify("已暂停采集")
+        with self._pipe_lock:
+            if self._thread is thread:
+                self._thread = None
 
     # ---------- 采集编码线程 ----------
     def _rebuild_capture(self, cam):
@@ -210,10 +218,24 @@ class RemoteServer:
                 self._notify(f"重建采集失败（第 {i + 1} 次）：{e}")
         return cam
 
+    def bitrate_for(self, tw: int, th: int) -> int:
+        """按输出像素数给码率，基准是 960x540 用 5M。
+
+        码率必须跟着像素数走：540p 用 5M 刚好，1080p 还是 5M 就是四分之一的
+        密度，转视角这种全画面变化根本喂不满，编码器只能抬 QP，糊。
+        按像素线性算而不是按高度分档，接 2K 屏、切原画都不用再调表。
+        局域网带宽不是瓶颈，下限 4M、上限 24M。
+        """
+        base_px = 960 * 540
+        px = max(1, tw * th)
+        rate = 5_000_000 * px / base_px
+        rate = max(4_000_000, min(24_000_000, rate))
+        return int(round(rate / 1_000_000)) * 1_000_000
+
     def _new_encoder(self, w: int, h: int, tw: int, th: int) -> H264Encoder:
         """按当前的采集/输出尺寸起一个编码器。"""
         return H264Encoder(
-            w, h, self.fps, bitrate=self.bitrate, on_access_unit=self._on_au,
+            w, h, self.fps, bitrate=self.bitrate_for(tw, th), on_access_unit=self._on_au,
             scale_to=(tw, th) if (tw, th) != (w, h) else None,
         ).start()
 
@@ -235,9 +257,13 @@ class RemoteServer:
                 th = self._target_h // 2 * 2
                 tw = max(2, int(round(w * th / h)) // 2 * 2)
             self._size = (tw, th)
-            enc_t0 = time.time()   # 起编时刻：这之后才有 AU 才算活着
             self._enc = self._new_encoder(w, h, tw, th)
+            # 起编时刻要在编码器真起来之后才算：NVENC 释放上一次会话再建新的
+            # 可能要好几百毫秒到几秒，把这段算进看门狗的 3 秒里，就会在编码器
+            # 还在初始化时被判「没出码流」杀掉重建，用户看到的是刚连上黑一下。
+            enc_t0 = time.time()
             self._notify(f"已开始推流 {tw}x{th}@{self.fps} · {self._enc.encoder}"
+                         + f" · {self._enc.bitrate // 1_000_000}M"
                          + ("" if (tw, th) == (w, h) else f"（原画 {w}x{h}）"))
             self._broadcast_text({"type": "size", "w": tw, "h": th})
 
@@ -312,11 +338,11 @@ class RemoteServer:
                 if self._last_au >= enc_t0:
                     self._enc_dead = 0
                 elif (now - fed_at < 1.0
-                      and now - max(self._last_au, enc_t0) > 3.0
+                      and now - max(self._last_au, enc_t0) > 5.0
                       and now - enc_rebuild_at > 2.0):
                     enc_rebuild_at = now
                     self._enc_dead += 1
-                    self._notify(f"编码器 {self._enc.encoder} 三秒没出码流，重建")
+                    self._notify(f"编码器 {self._enc.encoder} 五秒没出码流，重建")
                     try:
                         self._enc.kill_now()
                     except Exception:
@@ -327,16 +353,24 @@ class RemoteServer:
                         set_encoder("libx264")
                         self._enc_dead = 0
                         self._notify("硬编码连续不出码流，改用 CPU 软编码")
-                    enc_t0 = time.time()
                     self._enc = self._new_encoder(w, h, tw, th)
+                    enc_t0 = time.time()   # 同起编：从新编码器真起来才计时
                     self._notify(f"编码器已重建 · {self._enc.encoder}")
         except Exception as e:  # 采不到屏、显卡异常等，如实报出来
             self._notify(f"推流失败：{e}")
         finally:
+            # 收尾每一步都不能让异常漏出去：漏出去后面的 awake.release() 和
+            # _thread=None 就都不会执行，下一轮 start 会以为线程还活着。
             if self._enc:
-                self._enc.stop()
+                try:
+                    self._enc.stop()
+                except Exception:
+                    pass
             if cam is not None:
-                cam.stop()
+                try:
+                    cam.stop()
+                except Exception:
+                    pass
             self._enc = None
             awake.release()          # 不看了，把「别睡」放开
             self._idle_at = 0.0
@@ -557,7 +591,10 @@ class RemoteServer:
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0, compress=False)
         await ws.prepare(request)
 
-        q: asyncio.Queue = asyncio.Queue(maxsize=2)
+        # 4 帧：网络抖一下（60 ms 以内）靠缓冲吃掉，不至于丢 P 帧；
+        # 丢一帧 P 整条参考链就断，要糊到下一个 I 帧才恢复，比多等两帧难受得多。
+        # 再往深加就开始吃手感了：队列满时丢最旧，最坏延迟 ≈ 帧数 × 16.7 ms。
+        q: asyncio.Queue = asyncio.Queue(maxsize=4)
         self._clients[ws] = q
         if len(self._clients) == 1:
             self._client_since = time.time()
