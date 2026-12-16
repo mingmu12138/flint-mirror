@@ -1686,7 +1686,7 @@
   }
 
   // 摇杆：八个方向按 WASD，或者整个摇杆当鼠标（FPS 视野）
-  const STICK_DZ = 0.22;
+  const STICK_DZ = 0.12;
   const DIR_KEYS = ["W", "A", "S", "D"];
   let stickPid = null, stickHeld = new Set();
 
@@ -1760,6 +1760,7 @@
   // 走到边框就不再走，抬手重来。这样一下一下拖也不会把光标顶到屏幕边上，
   // 玩我的世界这种靠鼠标位移转视角的游戏才转得过来。
   let mPid = null, mSX = 0, mSY = 0, mDotX = 0, mDotY = 0, mAccX = 0, mAccY = 0, mRaf = 0;
+  let mPrevX = 0, mPrevY = 0;   // 上一次指针位置，拖动区靠它算增量
 
   function mpadFlush() {
     mRaf = 0;
@@ -1780,15 +1781,21 @@
     const r = mpadEl.getBoundingClientRect();
     const limX = Math.max(10, r.width / 2 - 16);
     const limY = Math.max(10, r.height / 2 - 16);
-    let dx = e.clientX - mSX, dy = e.clientY - mSY;
-    const cx = Math.max(-limX, Math.min(limX, dx));
-    const cy = Math.max(-limY, Math.min(limY, dy));
-    mpadEl.classList.toggle("limit", Math.abs(dx) > limX - 0.5 || Math.abs(dy) > limY - 0.5);
-    const stepX = cx - mDotX, stepY = cy - mDotY;
-    mDotX = cx; mDotY = cy;
-    mdotEl.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;
+    // 光标走的是「这一下手指挪了多少」，不是「离按下点多远」。
+    // 以前按离按下点的总位移算，再夹在框里：手指一顶到框边，增量就恒为 0，
+    // 手指还在动、视角已经死了，得抬手重来——那才是最不跟手的地方。
+    // 改成逐次增量之后，框只负责画那个小圆点，转视角可以一直转下去。
+    const stepX = e.clientX - mPrevX, stepY = e.clientY - mPrevY;
+    mPrevX = e.clientX; mPrevY = e.clientY;
+    const vx = Math.max(-limX, Math.min(limX, e.clientX - mSX));
+    const vy = Math.max(-limY, Math.min(limY, e.clientY - mSY));
+    mpadEl.classList.toggle("limit", vx !== e.clientX - mSX || vy !== e.clientY - mSY);
+    mdotEl.style.transform = `translate(${vx.toFixed(1)}px, ${vy.toFixed(1)}px)`;
     if (stepX || stepY) {
-      const g = gainNow();
+      // 慢移时压一点增益，手指走得越远给得越多：微调能对准，甩过去也不拖
+      const mag = Math.hypot(stepX, stepY);
+      const curve = 1 + 0.45 * Math.min(1, mag / 22);
+      const g = gainNow() * curve;
       mAccX += stepX * g;
       mAccY += stepY * g;
       if (!mRaf) mRaf = requestAnimationFrame(mpadFlush);
@@ -1805,6 +1812,7 @@
       return;
     }
     mSX = e.clientX; mSY = e.clientY;
+    mPrevX = e.clientX; mPrevY = e.clientY;
     mDotX = mDotY = 0;
     mpadEl.classList.add("act");
     mdotEl.style.transform = "translate(0,0)";
