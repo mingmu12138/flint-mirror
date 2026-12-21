@@ -16,10 +16,11 @@ from typing import Dict, List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from core import artbg
 from core import input_send as ins
 from core import mccmd
 
-BG = "#0b1117"
+BG = "rgba(11,17,23,.72)"
 CARD = "rgba(255,255,255,.05)"
 EDGE = "rgba(255,255,255,.10)"
 MAIN = "#20ffe0"
@@ -192,6 +193,8 @@ class MCWindow(QtWidgets.QWidget):
         self.resize(1020, 740)
         self.setStyleSheet(f"QWidget{{background:{BG};color:#dbe7f2;}}QLabel{{background:transparent;}}")
         self.cfg = cfg
+        # 底纹：主窗口开着壁纸就铺同一张，切过来不至于像另一个软件
+        self.backdrop = artbg.Backdrop(self, cfg, opacity=0.34)
 
         # 本次会话的发送记录（不落盘：里面都是聊天/指令内容，没必要留在磁盘上）
         self._hist: List[Tuple[str, str, bool, str]] = []
@@ -334,9 +337,14 @@ class MCWindow(QtWidgets.QWidget):
         sa.setFrameShape(QtWidgets.QFrame.NoFrame)
         sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         sa.setStyleSheet("QScrollArea{background:transparent;border:none;}"
+                         "QScrollArea > QWidget > QWidget{background:transparent;}"
                          "QScrollBar:vertical{width:8px;background:transparent;}"
                          "QScrollBar::handle:vertical{background:#2a3f4e;border-radius:4px;min-height:40px;}"
                          "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}")
+        # 滚动区的 viewport 和页面本身都要透明：这两层各垫一次窗口底色，
+        # 壁纸就被盖死了，只剩最外面的空隙能看见
+        sa.viewport().setStyleSheet("background:transparent;")
+        page.setStyleSheet("background:transparent;")
         sa.setWidget(page)
         return sa
 
