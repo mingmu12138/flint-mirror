@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -80,7 +81,13 @@ def _builtin_mods() -> list:
 
 # 使用说明：正文放在 使用说明模板.txt 里，改文案不用动这个脚本，
 # 也不用操心反斜杠和花括号转义
-APK_LIST = sorted(ROOT.glob("燧镜手机版_v*.apk"))
+def _apk_ver(p: Path):
+    """按版本号数字比，别按字符串：v1.0.9 的字符串排在 v1.0.16 后面。"""
+    m = re.search(r"_v(\d+)\.(\d+)\.(\d+)\.apk$", p.name)
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+APK_LIST = sorted(ROOT.glob("燧镜手机版_v*.apk"), key=_apk_ver)
 # 手机版版本号：从随包的 APK 文件名里取，免得说明写死旧版本
 APP_VER = APK_LIST[-1].stem.split("_v")[-1] if APK_LIST else "未知"
 
