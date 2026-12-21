@@ -1,5 +1,31 @@
 # 更新日志
 
+## v1.17.3（2026-12-22）
+
+### 修：EQ 曲线写了不生效
+
+- 修：`core/apo.py` 的 `device_pattern()` 给设备名包了一对星号，`flint.txt` 里写成 `Device: *HyperX Virtual Surround Sound*`。Equalizer APO 的 `Device:` 只有一种匹配规则 —— 按空格切词、每个词都要能在「设备名 连接名 GUID」里出现，没有通配符；`*HyperX`、`Sound*` 这两个词永远找不到，整段配置（Preamp、GraphicEQ、各模组声明的曲线）被静默跳过
+- 实测：`Device: *HyperX Virtual Surround Sound*` 配 `Preamp: -20 dB`，循环回采峰值只掉 4.9 dB；换成 `Device: HyperX Virtual Surround Sound` 掉 24.9 dB
+- 改：`device_pattern()` 不再包星号，只保留「优先取括号内 ASCII 段」的旧逻辑。历史配置在下次写曲线时被覆盖成新写法
+- 自检：`_t_apo_device.py` 用 `soundcard` 循环回采同一段 440 Hz 正弦，对比三种 `Device:` 写法的峰值
+
+### 修：接管 Equalizer APO 会清掉别人的配置
+
+- 修：`apo.take_over()` 原来按 `STOCK_MARKERS` 判断出厂模板 —— 文件里出现任一标记就当模板整份重写。静风引擎、Peace 这类工具写进去的 `Include` 和段落一起消失，反过来别人的写入也会冲掉 `flint.txt`，形成双向覆盖
+- 改：`STOCK_MARKERS` → `STOCK_LINES` + `STOCK_PREFIXES`，`_is_stock_config()` 改成逐行判定：所有非空行都在出厂模板集合里才算模板，才允许整份清
+- 改：混合状态（模板还在、但已有别人的内容）下新增 `DROPPABLE_LINES` / `DROPPABLE_PREFIXES`，只丢出厂自带的 `Preamp: -6 dB`、`Include: example.txt`、全零 `GraphicEQ`；别人的 `Include` 和用户自己写的 `Filter` 一行不动
+- 新增：`apo.foreign_includes()`，接管时把保留下来的别人 `Include` 列进日志与提示
+- 自检：`_t_apo_coexist.py` 37 项 —— 模板判据、接管保留别人的行、纯模板才整份清、重复接管不重复插、静风侧 9 项、旧标记段清理、不写 Program Files 的 `VSTPlugins`
+
+### 修：模组挂的 VST 插件写进配置也不响
+
+- 修：`core/apo.py` 的 `build_profile_text()` 给模组声明的插件写 `Plugin: VST "<路径>"`。这个命令名不在 Equalizer APO 的命令表里，整行被静默丢掉 —— 不报错、日志里也没有，表现是「面板里开了降噪，声音一点变化没有」
+- 验证：三种写法用 `Benchmark.exe -v` 逐一跑，只有 `VSTPlugin: Library "<绝对路径>"` 会打印 `Adding VST plugin` 与 `Loaded library`；`Plugin: VST "…"` 与 `VSTPlugin: "…"` 一条 Trace 都不产生
+- 改：插件行改成 `VSTPlugin: Library "<绝对路径>"`，位置仍在所有 `GraphicEQ` 之后 —— 曲线先定音色，插件在它上面处理；插件文件不存在时只留注释，不写指向空文件的插件行（指向不存在文件的插件行会让 APO 旁路整段配置）
+- 修：读回配置那一侧（`read_profiles()`）只认 `plugin:` 前缀，命令名一改就把已经挂上的插件读成没挂，界面显示和实际不符，用户再点一次还会重复写。改成 `vstplugin:` 与 `plugin:` 都认，从旧配置升级上来也不丢插件状态
+- 影响：走 `host.eq.plugin_claim()` 的模组从这一版起才真正出声。静风引擎 0.3.2 不用改 —— 它只声明「挂这个插件」，校验、复制进托管目录、写配置都由宿主做，模组侧不需要重装
+- 自检：`_t_apo_vstline.py` 11 项 —— 文本里的命令名与排列顺序、回读认得新写法且兼容旧写法、Benchmark 解析出 `Adding VST plugin` / `Loaded library`、`Preamp` 与 `GraphicEQ` 同时生效
+
 ## v1.17.2（2026-12-21）
 
 ### 改：手机端「电脑音乐」卡片接音乐中枢
