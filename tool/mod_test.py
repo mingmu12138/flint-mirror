@@ -128,7 +128,11 @@ def main(argv) -> int:
             # 允许随包带第三方程序（比如 yt-dlp.exe），但有两条硬要求：
             #   1. 只能放在 assets/ 下（包根目录塞 exe 会跟入口文件混在一起，容易装成裸程序）
             #   2. manifest 必须申请 shell 权限 —— 宿主只让你用 host.shell 调它，用户装之前也得看见
-            exes = [n for n in names if n.lower().endswith((".exe", ".dll", ".bat", ".cmd"))]
+            # .dll 只查位置，不查 shell：它要么是给 host.eq.plugin_claim 的 VST2 插件（宿主自己加载），
+            # 要么是模组用 ctypes 加载的原生库，都不过 host.shell，不该逼人申请 shell
+            runnable = [n for n in names if n.lower().endswith((".exe", ".bat", ".cmd"))]
+            dlls = [n for n in names if n.lower().endswith(".dll")]
+            exes = runnable + dlls
             if exes:
                 outside = [n for n in exes if not n.replace("\\", "/").lstrip("./").lower().startswith("assets/")]
                 if outside:
@@ -136,7 +140,7 @@ def main(argv) -> int:
                         "包里的可执行文件必须放在 assets/ 下，这几个不在（"
                         + "、".join(outside[:3]) + "）"
                     )
-                if "shell" not in spec.permissions:
+                if runnable and "shell" not in spec.permissions:
                     problems.append(
                         "自带可执行程序却没申请 shell 权限 —— 声明了用户才知道这个包会跑外部程序"
                     )
@@ -146,10 +150,16 @@ def main(argv) -> int:
                 for fn, mb in sorted(big, key=lambda x: -x[1])[:4]:
                     if mb > 60:
                         warns.append(f"{fn} 有 {mb:.0f} MB，整个包会跟着变大，尽量减少一点")
-                warns.append(
-                    f"包内自带 {len(exes)} 个可执行文件（用户安装时会看到这份清单）："
-                    + "、".join(Path(n).name for n in exes[:3])
-                )
+                if runnable:
+                    warns.append(
+                        f"包内自带 {len(runnable)} 个可执行文件（用户安装时会看到这份清单）："
+                        + "、".join(Path(n).name for n in runnable[:3])
+                    )
+                if dlls:
+                    warns.append(
+                        f"包内自带 {len(dlls)} 个 dll（VST2 插件或原生库，宿主只加载不当程序启动）："
+                        + "、".join(Path(n).name for n in dlls[:3])
+                    )
 
         if size_mb > BIG_SIZE_MB:
             problems.append(f"包体积 {size_mb:.0f} MB 偏大，检查一下是不是把整个程序目录打进去了")
