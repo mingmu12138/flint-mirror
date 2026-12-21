@@ -12,6 +12,7 @@ from typing import Dict, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from core import artbg
 from core import screenfilter as sf
 
 try:
@@ -19,7 +20,7 @@ try:
 except Exception:  # noqa: BLE001
     _np = None
 
-BG = "#0b1117"
+BG = "rgba(11,17,23,.72)"
 CARD = "rgba(255,255,255,.05)"
 EDGE = "rgba(255,255,255,.10)"
 MAIN = "#20ffe0"
@@ -42,6 +43,8 @@ class FilterWindow(QtWidgets.QWidget):
             "QLabel{background:transparent;}"
         )
         self.cfg = cfg
+        # 底纹：主窗口开着壁纸就铺同一张，切过来不至于像另一个软件
+        self.backdrop = artbg.Backdrop(self, cfg, opacity=0.34)
         self._cfgs: Dict[str, float] = dict(sf.DEFAULT)
         self._preset = ""
         self._dev = ""
