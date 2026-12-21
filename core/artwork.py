@@ -20,10 +20,26 @@ from .store import app_dir
 log = logging.getLogger("gamehub")
 
 SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+# 出厂自带的那张壁纸：设置里没选过图时就用它
+DEFAULT_NAME = "wallpaper_default.jpg"
 # 默认压到这个透明度：能看清人，又不至于把后面的字搅花
-DEFAULT_OPACITY = 0.70
+# 出厂那张是浅色调（白窗、亮肤、绿植），0.70 会把正文顶得发灰，压到 0.50
+DEFAULT_OPACITY = 0.50
 # 立绘占窗口宽度的比例（右下角，贴底）
 WIDTH_RATIO = 0.42
+
+
+def default_path() -> Optional[Path]:
+    """自带壁纸在哪。
+
+    打包后 assets 跟 exe 走两种位置：onedir 在 `_internal/assets`（`__file__`
+    推出来正好是它），也有人把 assets 直接摆在 exe 旁边。源码运行则是工程根。
+    """
+    for base in (app_dir(), Path(__file__).resolve().parent.parent):
+        cand = base / "assets" / DEFAULT_NAME
+        if cand.is_file():
+            return cand
+    return None
 
 
 def art_dir() -> Path:
@@ -50,9 +66,12 @@ def list_files() -> List[Path]:
 
 
 def resolve(name: str) -> Optional[Path]:
-    """配置里存的是文件名就查 art 目录；存的是绝对路径就直接用。"""
+    """配置里存的是文件名就查 art 目录；存的是绝对路径就直接用。
+
+    名字为空表示"没挑过"，回落到出厂自带的那张。
+    """
     if not name:
-        return None
+        return default_path()
     p = Path(name)
     if p.is_absolute():
         return p if p.is_file() else None
@@ -109,7 +128,7 @@ def _blur_pixmap(pm: QtGui.QPixmap, radius: float) -> QtGui.QPixmap:
 
 
 def load(path: Optional[Path], size: QtCore.QSize, opacity: float = DEFAULT_OPACITY,
-         tint: str = "", darken: float = 0.30,
+         tint: str = "", darken: float = 0.52,
          blur: float = 0.0) -> Optional[QtGui.QPixmap]:
     """读图 → 等比缩进 size → 混一层背景色压暗 → 整体压到指定不透明度。
 
