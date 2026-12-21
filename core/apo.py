@@ -244,11 +244,17 @@ def _clean_device(name: str) -> str:
 def device_pattern(name: str) -> str:
     """把设备名写成 APO 的 `Device:` 匹配式。
 
+    APO 的规则只有一个：按空格切词，每个词都要能在
+    `Device_name Connection_name GUID` 里找到，**没有任何通配符**。
+    所以这里绝不能加 `*` —— 加了以后 `*HyperX`、`Sound*` 这两个词永远找不到，
+    整段配置会被静默忽略（实测：`Device: *HyperX Virtual Surround Sound*` 配
+    `Preamp: -20 dB` 只掉 5 dB，写成 `Device: HyperX` 掉 25 dB）。
+
     系统里的端点全名是「头戴式耳机 (HyperX Virtual Surround Sound)」这种
     中文前缀 + 括号英文，而 APO 读配置的编码不一定吃中文。所以优先取括号
-    里那截（通常就是驱动名，纯 ASCII），只带纯英文的数字和符号。
+    里那截（通常就是驱动名，纯 ASCII）。
     """
-    dev = _clean_device(name)
+    dev = _clean_device(name).strip("*").strip()
     if not dev:
         return ""
     m = re.search(r"[(（](.+)[)）]\s*$", dev)
@@ -256,9 +262,7 @@ def device_pattern(name: str) -> str:
         inner = m.group(1).strip()
         if inner.isascii():
             dev = inner
-    if dev.startswith("*") and dev.endswith("*") and len(dev) > 2:
-        return dev
-    return f"*{dev}*"
+    return dev
 
 
 def _strip_pattern(text: str) -> str:
@@ -335,14 +339,20 @@ def build_profile_text(profiles: Dict[str, dict],
 
         # 插件行一律排在所有 GraphicEQ 之后：前面的曲线先定音色，插件再在它
         # 上面处理；顺序反过来的话插件输出也会被 EQ 改一遍。写一个指向不存在
-        # 文件的 Plugin 行会让 APO 旁路整段配置，所以找不到就只写注释。
+        # 文件的 VSTPlugin 行会让 APO 旁路整段配置，所以找不到就只写注释。
+        #
+        # 命令名只有一种写法：`VSTPlugin: Library "<绝对路径>"`。
+        # 写成 `Plugin: VST "…"` 或 `VSTPlugin: "…"` 都不在 APO 的命令表里，
+        # 整行被静默丢弃 —— 不报错、日志也没有，表现为「配置看着对，就是没效果」。
+        # 三种写法都用 Benchmark.exe -v 验过：只有 Library 那种会打印
+        # "Adding VST plugin"。
         for ex in merged:
             vst = str(ex.get("vst") or "").strip()
             if not vst:
                 continue
             vp = Path(vst)
             if vp.is_absolute() and vp.is_file():
-                out.append(f'Plugin: VST "{vp}"')
+                out.append(f'VSTPlugin: Library "{vp}"')
             else:
                 out.append(f"# vst 没找到：{vst}")
 
@@ -408,21 +418,68 @@ def ensure_include() -> Tuple[bool, str]:
         return False, f"写入失败：{exc}"
 
 
-STOCK_MARKERS = ("example.txt", "GraphicEQ: 25 0; 40 0")
+STOCK_LINES = {
+    "include: example.txt",
+    "preamp: -6 db",
+    "include: flint.txt",          # 燧镜自己那一行，不算用户内容
+}
+STOCK_PREFIXES = ("graphiceq: 25 0; 40 0",)
+
+# 出厂模板自带的、可以丢的行。只在文件里确实还有 example.txt 时才会丢，
+# 用户自己手写的 Preamp 不动 —— 没人会自己写 Include: example.txt。
+DROPPABLE_LINES = {
+    "include: example.txt",
+    "preamp: -6 db",
+}
+DROPPABLE_PREFIXES = ("graphiceq: 25 0; 40 0",)
+
+
+def _is_stock_line(line: str) -> bool:
+    low = " ".join(line.strip().lower().split())
+    if not low or low.startswith("#"):
+        return True                # 空行、注释不算「用户动过」
+    if low in STOCK_LINES:
+        return True
+    return any(low.startswith(p) for p in STOCK_PREFIXES)
 
 
 def _is_stock_config(text: str) -> bool:
-    """出厂模板：装完后没人动过的那三行。"""
-    return any(m in text for m in STOCK_MARKERS)
+    """整份都还是出厂模板，才算模板。
+
+    老写法是「文本里出现某个模板标记就判模板」，于是「模板 + 别人的配置」
+    也被判成模板，别人的段跟着被清掉。现在要求每一行都属于模板集合。
+    别人写的 `Include: windcut.txt` 这类行会让它直接判为非模板。
+    """
+    seen = False
+    for raw in text.splitlines():
+        low = raw.strip()
+        if not low or low.startswith("#"):
+            continue
+        seen = True
+        if not _is_stock_line(low):
+            return False
+    return seen
+
+
+def foreign_includes(text: str) -> List[str]:
+    """config.txt 里别人加的 Include 行（不含燧镜自己那条）。"""
+    mine = f"include: {INCLUDE_NAME}".lower()
+    out: List[str] = []
+    for raw in text.splitlines():
+        low = raw.strip().lower()
+        if low.startswith("include:") and low != mine:
+            out.append(raw.strip())
+    return out
 
 
 def take_over() -> Tuple[bool, str]:
-    """把 config.txt 收归燧镜管：整份只留一行 Include，其余交给 flint.txt。
+    """把 config.txt 收归燧镜管：正文交给 flint.txt，别人的 Include 一行不动。
 
     模板里那条 `Preamp: -6 dB` 是全局的，会叠在 flint.txt 的 Preamp 上，
-    所以首次接管必须把它清掉，不能只插一行 Include。
+    所以首次接管要把它清掉，不能只插一行 Include。
 
-    只在内容还是出厂模板时整份替换；用户自己往里写过东西就只插不删。
+    只有「整份都是出厂模板」时才允许整份替换；一旦里面出现别人的内容
+    （别的模组的 Include、用户自己写的行），就只插自己那一行、原样保留其余。
     """
     cfg = config_path()
     try:
@@ -434,6 +491,7 @@ def take_over() -> Tuple[bool, str]:
 
     want = f"Include: {INCLUDE_NAME}"
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    others = foreign_includes(text)
 
     if len(lines) == 1 and lines[0].strip().lower() == want.lower():
         return True, "已经是接管状态"
@@ -441,9 +499,27 @@ def take_over() -> Tuple[bool, str]:
         new_text = want + "\n"
         note = "已接管：模板里的 Preamp 与 example 已清掉"
     else:
-        body = [ln for ln in lines if ln.strip().lower() != want.lower()]
+        # 混合状态：模板还在，但里面也已经有别人的东西。
+        # 模板自带的那几行照样清（Preamp -6 会叠在 flint.txt 上），
+        # 别人的 Include 和用户自己写的行一律不动。
+        has_stock_marker = any("example.txt" in ln.lower() for ln in lines)
+        body: List[str] = []
+        dropped = 0
+        for ln in lines:
+            low = " ".join(ln.strip().lower().split())
+            if low == want.lower():
+                continue
+            if has_stock_marker and (low in DROPPABLE_LINES
+                                     or low.startswith(DROPPABLE_PREFIXES)):
+                dropped += 1
+                continue
+            body.append(ln)
         new_text = want + "\n" + "\n".join(body) + "\n"
         note = "已插入 Include，保留了原有配置"
+        if dropped:
+            note += "（清掉出厂模板 %d 行）" % dropped
+        if others:
+            note += "，别人的 %s 一并留着" % "、".join(others)
 
     backup = cfg.with_name(BACKUP_NAME)
     try:
@@ -510,8 +586,10 @@ def read_profiles() -> Dict[str, dict]:
                 bands[nearest] = gain
             cur["bands"] = bands
             cur["enabled"] = True
-        elif low.startswith("plugin:"):
-            # Plugin: VST "C:\...\xxx.dll" —— 存绝对路径，回读也保持原样
+        elif low.startswith("vstplugin:") or low.startswith("plugin:"):
+            # VSTPlugin: Library "C:\...\xxx.dll" —— 存绝对路径，回读也保持原样。
+            # `plugin:` 那支是兼容旧写法：老配置里残留的 `Plugin: VST "…"` 虽然
+            # APO 不认，但这里照读一次，升级过来的插件状态不会显示成「没挂」。
             m = re.search(r'"([^"]+)"', s)
             cur["vst"] = m.group(1) if m else ""
     return result
