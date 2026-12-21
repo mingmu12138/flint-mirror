@@ -171,6 +171,36 @@ def _send(items: List["INPUT"]) -> bool:
     return int(sent or 0) == len(items)
 
 
+# ---------------------------------------------------------------- 系统媒体键
+# 有的客户端（酷狗这类）不往系统上报媒体会话，读得到歌名却按不动。
+# 系统媒体键走的是另一条路：Windows 会把它交给「当前在出声」的那个播放器。
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_STOP = 0xB2
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+_MEDIA_VK = {
+    "next": VK_MEDIA_NEXT_TRACK,
+    "prev": VK_MEDIA_PREV_TRACK,
+    "toggle": VK_MEDIA_PLAY_PAUSE,
+    "play": VK_MEDIA_PLAY_PAUSE,
+    "pause": VK_MEDIA_PLAY_PAUSE,
+    "stop": VK_MEDIA_STOP,
+}
+
+
+def media_key(action: str) -> bool:
+    """按一下系统媒体键（播放/暂停、上一首、下一首、停止）。
+
+    和用户在键盘上按那颗键完全一样，不针对某个进程，由系统决定交给谁。
+    传进来的 action 不认识（比如 seek）就返回 False。
+    """
+    vk = _MEDIA_VK.get(action or "")
+    if not vk:
+        return False
+    return _send([_vk(vk), _vk(vk, up=True)])
+
+
 # ---------------------------------------------------------------- 前台 / 窗口
 def foreground_hwnd() -> int:
     return int(user32.GetForegroundWindow() or 0)
