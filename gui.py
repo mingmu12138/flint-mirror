@@ -27,7 +27,9 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QTimer, Signal
 
-from core import (ace, artwork, audioout, automation, cacheclean, crosshair, capture, epicfree, music,
+from core import (ace, artwork, audioout, apo, apo_setup, autoeq, eq_bus, automation, cacheclean, crosshair, capture,
+                    epicfree, music,
+                    headset,
                     musicapi, qqmusic, kugou, kuwo,
                     daily_hud, df_intel, display, fps,
                     clipboard_lan, fps_hud, ipc, ime, netspeed, power, recorder, replay, scaling, spec,
@@ -40,6 +42,7 @@ from core.hotkey import (
     format_hotkey, key_name, parse_hotkey,
 )
 from core.flow import FlowLayout, FlowPage
+from core.eq_ui import EqPanel
 from core.icon import app_icon
 
 
@@ -104,7 +107,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.15.10"
+APP_VERSION = "v1.17.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1665,6 +1668,147 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # ---------------------------------------------------------------------------
 CHANGELOG = [
     (
+        "2026-12-21 · v1.17.0",
+        [
+            "新：设置里多一页「音乐」。音乐页顶栏原来那两颗「独占」「接管网易云」拿掉了，"
+            "换成一颗齿轮，点它直接落到设置 → 音乐，这类开关以后都往那儿放，主页顶栏不堆",
+            "新：独占分两档。「独占音乐软件」是网易云这类客户端一出声，就把燧镜内置播放器按停；"
+            "「独占燧镜本体」反过来，燧镜出声才去按外部软件。原来只有「谁出声谁独占」，"
+            "现在能指定以谁为主；两种模式下外部播放器之间照旧互相让位",
+            "新：网易云自动接管。检测到进程在、且音频峰值连续 4 轮（约 3 秒）都在响，"
+            "就自己把它带 `--remote-debugging-port` 重启一次接上，不用再点按钮。"
+            "接管时先把窗口放开让界面渲染好（藏着的时候它不初始化，`#root` 一直是空的），"
+            "读得到播放条了再缩回托盘，缩着听歌的不会被从全屏游戏里顶出来。"
+            "试两次还不成就收手，不反复杀进程；手动接管成功或重开这个开关会重新给两次机会",
+            "修：接管完灵动岛拿不到状态。根因是隐藏状态下网易云不渲染，`#root` 空、`footer` 不存在，"
+            "`poll()` 取回 None 顺手把连接关了；现在等 `footer` 出来才算接通",
+        ],
+    ),
+    (
+        "2026-12-21 · v1.16.2",
+        [
+            "新：网易云音乐也能按了。网易云 3.x 启动时带 `--disable-features=...,MediaSessionService,...`，"
+            "把注册系统媒体会话的模块关掉了，媒体键、UI 自动化全读不到；但它本体是 Chromium，"
+            "带 `--remote-debugging-port` 重启后可以透过 DevTools 协议点它自己的播放条按钮。"
+            "不装第三方补丁、不改客户端文件、不动登录态，会员歌曲照常播",
+            "新：新源类型 `netease`。歌名歌手仍读窗口标题，播放状态、封面、进度从页面读；"
+            "播放条不显示时长，所以进度给百分比（`78%`）不给秒数。暂停后不再从灵动岛撤掉，能按回来",
+            "新：音乐中枢认得出更多播放器。`proc` 兜底源加白名单（qqmusic / kugou / kuwo / spotify / "
+            "foobar / potplayer / vlc / musicbee / aimp 等），开黑语音、游戏语音不再被当成音乐源",
+        ],
+    ),
+    (
+        "2026-12-20 · v1.16.1",
+        [
+            "新：型号库认设备。打开先告诉你是哪副、按它的品牌把候选筛好，不用再从 8850 条里自己搜。"
+            "读的是设备接口路径（总线 + VID/PID）加端点全名，把「头戴式耳机」这种用途外壳和"
+            "Virtual Surround Sound 这类驱动尾巴切掉；只读注册表，不要管理员",
+            "新：记住「这副硬件 = 这款型号」。选过一次，下次插回来该型号带 ★ 排最上并自动选中，"
+            "点「应用」即套。板载声卡与虚拟声卡的名字是芯片名，不拿去搜，直接退回上次选的",
+            "改：设备名整串搜不到时自动退一步只按品牌搜，`Xiaomi Buds 3 Pro` 库里没有也能带出 Xiaomi 的型号",
+        ],
+    ),
+    (
+        "2026-12-20 · v1.16.0",
+        [
+            "新：内置工具页多一张「均衡器」卡。十段图形 EQ（31 Hz ～ 16 kHz），每段 ±18 dB，"
+            "每台输出设备各存一份曲线，切设备时曲线自动跟着换；面板走液态玻璃、配色跟皮肤走，"
+            "壁纸开着就铺满整窗，竖条区垫一层深色底衬，避免在浅色壁纸上糊成一片。"
+            "预设靠书签和垃圾桶两颗线条图标存删，「原版」预设一点即还原",
+            "新：AutoEq 型号库。索引 8850 条、每条曲线 127 个频点、双源互为备份、7 天缓存，"
+            "搜「cloud ii」「雷蛇」「金士顿」都能出候选，选中即套；库里没收录的品牌不再返回空列表，"
+            "而是明说没收录，并给同名字段下最接近的几个型号",
+            "新：一键就位。随包带 Equalizer APO 1.4.2 x64，静默装好再自动挂上当前设备，"
+            "不用去官网走一长串向导、也不用开 DeviceSelector 勾设备。按钮三态：没装「一键装好」、"
+            "装了但当前设备没挂「挂上这台」、已挂就消失，只留设备名、型号和模组叠加情况",
+            "修：往 MMDevices\\...\\FxProperties 写值一直「拒绝访问」，管理员也一样。根因是那个键的 ACL 里"
+            "没有任何组带 CreateSubKey（只有 audiosrv、AudioEndpointBuilder、TrustedInstaller 有），"
+            "而 reg add 和 PowerShell 的 Set-ItemProperty 打开键时请求的是 KEY_WRITE，"
+            "KEY_WRITE 含 KEY_CREATE_SUB_KEY，于是全被拒；BUILTIN\\Users 本来就带 SetValue，"
+            "改用 winreg 只请求 KEY_SET_VALUE 就写得进去。现在全程只有装 APO 那一步要提权",
+            "新：模组接口 host.eq（权限 audio.eq），模组不碰注册表和配置文件，只声明曲线、"
+            "由宿主合成一份写盘，同 key 覆盖不叠加、增益钳 ±18 dB；另开了一条 VST2 插件通道，"
+            "插件由宿主校验（必须 x64 且导出 VSTPluginMain）、复制进托管目录再写绝对路径，"
+            "找不到文件时只写注释行，不会让 APO 旁路整段配置",
+        ],
+    ),
+    (
+        "2026-12-16 · v1.15.10",
+        [
+            "修：转视角时画面突然糊一下、停手又清楚。`-bufsize 1M` 配 6M 码率，VBV 窗口只有六分之一秒，"
+            "CBR 严格模式下画面一有变化编码器手里没有比特可借，只能抬 QP。改成 bufsize 等于码率，给满一秒窗口",
+            "改：NVENC 预设 p1 → p4；缩放 flags 从 fast_bilinear 换成 area（降采样要面积平均，"
+            "最近邻点会同时出锯齿和糊）；GOP 60 → 30（丢帧后最多等半秒就重对齐）；视频队列 2 → 4 帧"
+            "（能吃掉 60 ms 抖动，最坏延迟仍 66 ms）；码率改为按输出像素数算，1080p 得 20M、上限 24M",
+            "修：编码器看门狗在编码器建好之前就开始计时，NVENC 重建的几百毫秒被算进 3 秒判据，"
+            "刚连上会黑一下。改成建好之后计时，阈值 3 → 5 秒",
+            "修：切画质时 `Capture is already running`。dxcam 是模块级单例，`create()` 把未释放的旧实例直接还回来，"
+            "`start()` 抛异常把推流线程打死。现在就地 stop + release 重试三次，`_stop_pipeline` join 超时后也不再丢掉线程引用",
+            "改：摇杆死区 0.22 → 0.12；手机拖动区改成按相邻两次指针位置的增量算 —— 原来手指一出框 stepX 恒为 0，"
+            "手指还在动、视角已经死了，必须抬手重来",
+        ],
+    ),
+    (
+        "2026-12-09 · v1.15.9",
+        [
+            "修：A 卡机器上手机纯黑、光标还在动，页面反复「已断开，正在重试」。帧一直在喂、ffmpeg 没退、stderr 一片空白，"
+            "stdout 却零字节 —— AMD 的 AMF 在上一个编码会话没被驱动彻底释放时会进这个状态。"
+            "手机看到纯黑加一个还能动的光标，是因为视频和输入是两条独立的 WebSocket，输入那条一直活着",
+            "改：加编码器看门狗，跟采集那条分开算。判据是「有没有新 AU」：1 秒内喂过帧、距上次出 AU 超 3 秒、"
+            "距上次重建超 2 秒，三条同时成立就换一个新的编码器。采集正常而编码哑掉时，采集看门狗永远不会触发",
+            "改：连续 3 次重建仍不出码流且当前不是 libx264，就降级到 CPU 软编；`_set_quality` 的重启等待 0.2 → 1.0 秒，"
+            "GPU 编码会话是进程退出之后才慢慢释放的，0.2 秒根本不够",
+        ],
+    ),
+    (
+        "2026-12-06 · v1.15.8",
+        [
+            "修：远镜碰上 UAC 弹窗就黑屏，手机一直重试。弹窗把屏幕切到安全桌面，DXGI 复制句柄当场失效，"
+            "dxcam 内部线程在 AcquireNextFrame 抛 COMError 后直接退出，`_pipeline` 线程还活着，"
+            "`get_latest_frame()` 却永远返回 None",
+            "改：加采集看门狗，连续 3 秒读不到帧就丢掉采集器重建，退避重开（0.6 秒一次，最多 4 次）；"
+            "重建后采集尺寸变了则整条管线重开，避免按旧宽高喂出花屏",
+            "修：手机端把 UAC 误判成锁屏。安全桌面和锁屏的桌面名都是 Winlogon，只看名字分不开，而两者处理正好相反 —— "
+            "真锁屏有 LogonUI.exe，UAC 只有 consent.exe",
+        ],
+    ),
+    (
+        "2026-12-06 · v1.15.7",
+        [
+            "修：点「限制 ACE 扫盘」→ 同意 UAC 之后面板仍然不回来。单实例锁是 `run()` 里的局部句柄，只有进程真正结束才释放，"
+            "而 `aboutToQuit` 还要停工具、关模组，实测这段跑将近 40 秒；提权实例从 UAC 通过那刻开始轮询，"
+            "25 秒没拿到就自己退出了",
+            "改：`core/ipc.py` 增加 `release_mutex()`，主动 `CloseHandle`；两处提权重启在 `relaunch_as_admin()` 成功后"
+            "先松锁再退出，提权实例 0.4 秒内接管；兜底等待 25 → 60 秒",
+        ],
+    ),
+    (
+        "2026-12-05 · v1.15.6",
+        [
+            "修：电脑息屏后手机进远镜一直黑屏、唤不醒。原来的叫醒只发生在 WebSocket 建连那一刻，叫一次没成就不再有下一次；"
+            "另一段「画面全黑就补一次」写在采集循环里，而显示器睡着时一帧都没有，那段永远跑不到",
+            "新：`yj/awake.py` 增加 `desktop_name()` 与 `hold_system()`（只防系统睡眠，不强行点亮屏幕）；"
+            "常驻线程 `_awake_loop` 在有观众时连显示器一起按住，超过 2.5 秒没新帧就每秒叫一次屏幕，直到画面回来",
+            "修：锁屏判定原来以「能不能打开 OpenInputDesktop」当判据，而燧镜是提权运行的，"
+            "管理员能打开 Winlogon 桌面，于是永远判成没锁，手机连「电脑锁屏了」这句提示都收不到。改为按桌面名判断",
+            "修：点「限制 ACE 扫盘」→ 同意 UAC 之后程序不见了。提权时拉起的是 `--tray`，撞上单实例锁直接 `return 0` "
+            "且不写任何日志，父进程这时还在收尾、锁没放开。改带 `--elevated`，拿不到锁每 0.4 秒重试、最多等 25 秒",
+        ],
+    ),
+    (
+        "2026-12-05 · v1.15.5",
+        [
+            "改：远镜原来的 FPS / 动作 / 赛车三套内置预设去掉了。它们是写死的整份摆位，自己调好的那套没地方放，"
+            "一换预设就回到别人配的样子。现在所有键位都是自己存的：点摇杆层左上角那颗打开「我的键位」，"
+            "填名字点「另存一套」，最多 12 套，同名覆盖，名字留空自动「键位N」",
+            "改：键位行和快捷键行那颗白底「删」字换成线框垃圾桶图标（16 px、stroke-width 2），按钮 32 × 32 圆角底；"
+            "快捷键那行的「试」原来吃浏览器默认样式、白底黑字，夹在深色面板里很跳，改成跟其它小钮一致的暗色方钮",
+            "修：打开「我的键位」之后鼠标点不上、字也打不进去。`#pad` 整层是 `pointer-events: none`，"
+            "只有白名单里的子控件拿到 auto，新加的 `#psSheet` 没进白名单 —— 面板能显示，整块不接收指针，"
+            "点哪都穿透到下面",
+        ],
+    ),
+    (
         "2026-12-03 · v1.14.4",
         [
             "新：手机摇杆加了拖动区，走路和转视角能同时进行。摇杆切到「摇杆＋拖动区」后，"
@@ -2554,10 +2698,9 @@ QCheckBox { color: @fg-2; font-size: 12px; }
 
 
 class UpdateWelcomeDialog(QtWidgets.QDialog):
-    """功能版本（1.x.0）装上后第一次开：这一版改了哪几条 + 赞赏码。
+    """版本变了之后第一次开：这一版改了哪几条 + 赞赏码。
 
-    补丁版（1.13.0 → 1.13.1）不弹，只在「检查到新版」的那个窗里说一次，
-    免得每次升级都变成启动骚扰。
+    每次发版都得在 CHANGELOG 顶上留一条，弹窗只取最新那条。
     """
 
     def __init__(self, parent, cur: str, lines: list):
@@ -5356,6 +5499,101 @@ class SettingsDialog(QtWidgets.QDialog):
                 lb.setStyleSheet("color:#79c3b9; font-size:11px;")
                 lb.setToolTip("")
 
+    # ---------- 音乐偏好 ----------
+    def _on_excl_toggled(self, on: bool) -> None:
+        self.cfg.music_exclusive = bool(on)
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        for w in (getattr(self, "rd_excl_app", None), getattr(self, "rd_excl_flint", None)):
+            if w is not None:
+                w.setEnabled(bool(on))
+        self.win.toast(
+            "独占已开：" + ("燧镜响时音乐软件按停" if self._excl_mode_now() == "flint"
+                            else "音乐软件响时燧镜按停")
+            if on else "独占已关：各放各的",
+            True,
+        )
+
+    def _excl_mode_now(self) -> str:
+        rd = getattr(self, "rd_excl_flint", None)
+        return "flint" if (rd is not None and rd.isChecked()) else "app"
+
+    def _on_excl_mode(self, _checked: bool) -> None:
+        self.cfg.music_exclusive_mode = self._excl_mode_now()
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        if getattr(self, "chk_excl", None) is not None and self.chk_excl.isChecked():
+            self.win.toast(
+                "以燧镜为主" if self.cfg.music_exclusive_mode == "flint" else "以音乐软件为主",
+                True,
+            )
+
+    def _on_nee_auto(self, on: bool) -> None:
+        self.cfg.netease_auto = bool(on)
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        hub = getattr(self.win, "music_hub", None)
+        if hub is not None and on:
+            try:
+                hub.reset_auto_takeover()
+            except Exception:  # noqa: BLE001
+                pass
+        self.win.toast("网易云自动接管：" + ("已开启" if on else "已关闭"), True)
+
+    def _nee_takeover(self) -> None:
+        hub = getattr(self.win, "music_hub", None)
+        if hub is None:
+            return
+        self.btn_nee_take.setEnabled(False)
+        self.btn_nee_take.setText("接管中…")
+
+        def _done(ok) -> None:
+            self.btn_nee_take.setText("立即接管")
+            if ok is True or ok == "True":
+                try:
+                    hub.reset_auto_takeover()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.win.toast("网易云已接管，灵动岛和悬浮条能按了", True)
+            else:
+                self.win.toast("接管失败：网易云没起来，或调试端口连不上", False)
+            self._refresh_nee()
+
+        _bg(hub.netease_takeover, _done)
+
+    def _refresh_nee(self) -> None:
+        if not hasattr(self, "lbl_nee"):
+            return
+        busy = self.btn_nee_take.text() == "接管中…"
+        hub = getattr(self.win, "music_hub", None)
+        st: dict = {}
+        if hub is not None:
+            try:
+                st = hub.netease_status()
+            except Exception:  # noqa: BLE001
+                st = {}
+        if st.get("connected"):
+            self.lbl_nee.setText("网易云：已接管，灵动岛能按")
+            self.lbl_nee.setStyleSheet("color:#79c3b9;")
+            if not busy:
+                self.btn_nee_take.setEnabled(False)
+        elif st.get("running"):
+            self.lbl_nee.setText("网易云：在跑，还没接通")
+            self.lbl_nee.setStyleSheet("color:#f2c94c;")
+            if not busy:
+                self.btn_nee_take.setEnabled(True)
+        else:
+            self.lbl_nee.setText("网易云：没检测到客户端")
+            self.lbl_nee.setStyleSheet("color:#69737f;")
+            if not busy:
+                self.btn_nee_take.setEnabled(False)
+
     # ---------- 游戏模式偏好 ----------
     def _refresh_gm_pref(self) -> None:
         if not hasattr(self, "gm_pref_info"):
@@ -5690,7 +5928,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "QListWidget::item { height:36px; padding-left:16px; }"
             "QListWidget::item:selected { background:#152129; color:#37e6cd; }"
         )
-        for name in ("通用", "热键", "显示", "外观", "音频", "高级", "游戏模式", "版本与更新"):
+        for name in ("通用", "热键", "显示", "外观", "音频", "音乐", "高级", "游戏模式", "版本与更新"):
             self.nav.addItem(name)
         body.addWidget(self.nav)
 
@@ -5715,11 +5953,12 @@ class SettingsDialog(QtWidgets.QDialog):
         page_display, lay_display = _mk_page()
         page_skin, lay_skin = _mk_page()
         page_audio, lay_audio = _mk_page()
+        page_music, lay_music = _mk_page()
         page_adv, lay_adv = _mk_page()
         page_version, lay_version = _mk_page()
         page_gm, lay_gm = _mk_page()
         for sc in (page_general, page_hotkey, page_display, page_skin, page_audio,
-                   page_adv, page_gm, page_version):
+                   page_music, page_adv, page_gm, page_version):
             self.stack.addWidget(sc)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         # 这一栏也是玻璃窗里的透明页，换页同样整块重画，免得上一层留影
@@ -6012,6 +6251,84 @@ class SettingsDialog(QtWidgets.QDialog):
         hint_audio.setObjectName("Small")
         hint_audio.setWordWrap(True)
         lay.addWidget(hint_audio)
+
+        # ---------- 音乐 ----------
+        lay = lay_music
+        tip_music = QtWidgets.QLabel(
+            "音乐页顶栏那个齿轮也通到这里。上面管「谁响的时候谁闭嘴」，"
+            "下面管网易云能不能被灵动岛和悬浮条按动。"
+        )
+        tip_music.setObjectName("Small")
+        tip_music.setWordWrap(True)
+        lay.addWidget(tip_music)
+
+        lay.addWidget(self._group("独占播放"))
+        self.chk_excl = QtWidgets.QCheckBox("开独占：以谁为主，谁出声就把另一方按停")
+        self.chk_excl.setChecked(bool(getattr(self.cfg, "music_exclusive", False)))
+        lay.addWidget(self.chk_excl)
+
+        row_excl = QtWidgets.QHBoxLayout()
+        row_excl.setSpacing(16)
+        self.rd_excl_app = QtWidgets.QRadioButton("独占音乐软件")
+        self.rd_excl_app.setToolTip("网易云这类客户端一出声，燧镜内置播放器按停")
+        self.rd_excl_flint = QtWidgets.QRadioButton("独占燧镜本体")
+        self.rd_excl_flint.setToolTip("燧镜内置播放器一出声，外部音乐软件按停")
+        self._excl_group = QtWidgets.QButtonGroup(self)
+        self._excl_group.addButton(self.rd_excl_app)
+        self._excl_group.addButton(self.rd_excl_flint)
+        _emode = str(getattr(self.cfg, "music_exclusive_mode", "app") or "app")
+        (self.rd_excl_flint if _emode == "flint" else self.rd_excl_app).setChecked(True)
+        row_excl.addWidget(self.rd_excl_app)
+        row_excl.addWidget(self.rd_excl_flint)
+        row_excl.addStretch(1)
+        lay.addLayout(row_excl)
+        self.chk_excl.toggled.connect(self._on_excl_toggled)
+        self.rd_excl_app.toggled.connect(self._on_excl_mode)
+        for w in (self.rd_excl_app, self.rd_excl_flint):
+            w.setEnabled(self.chk_excl.isChecked())
+
+        hint_excl = QtWidgets.QLabel(
+            "只对能被暂停的客户端管用。外部播放器之间照旧互相让位；"
+            "「独占燧镜本体」下，燧镜不响就不去动别人。"
+        )
+        hint_excl.setObjectName("Small")
+        hint_excl.setWordWrap(True)
+        lay.addWidget(hint_excl)
+
+        lay.addWidget(self._group("网易云音乐"))
+        self.chk_nee_auto = QtWidgets.QCheckBox(
+            "自动接管：检测到它在放歌就自己接上，不用手点")
+        self.chk_nee_auto.setToolTip(
+            "网易云不向系统上报，只有让它带调试端口重开一次才能控制。\n"
+            "关掉之后就得来这里点「立即接管」")
+        self.chk_nee_auto.setChecked(bool(getattr(self.cfg, "netease_auto", True)))
+        self.chk_nee_auto.toggled.connect(self._on_nee_auto)
+        lay.addWidget(self.chk_nee_auto)
+
+        row_nee = QtWidgets.QHBoxLayout()
+        row_nee.setSpacing(8)
+        self.lbl_nee = QtWidgets.QLabel("网易云：查询中…")
+        self.lbl_nee.setObjectName("Small")
+        row_nee.addWidget(self.lbl_nee)
+        row_nee.addStretch(1)
+        self.btn_nee_take = QtWidgets.QPushButton("立即接管")
+        self.btn_nee_take.clicked.connect(self._nee_takeover)
+        row_nee.addWidget(self.btn_nee_take)
+        lay.addLayout(row_nee)
+
+        hint_nee = QtWidgets.QLabel(
+            "接管会把它关掉、带调试端口重开一次：音乐断一下、托盘闪一下；"
+            "原来缩在托盘里的，重开之后还是缩着，不会把全屏游戏顶出来。"
+        )
+        hint_nee.setObjectName("Small")
+        hint_nee.setWordWrap(True)
+        lay.addWidget(hint_nee)
+
+        self._nee_timer = QtCore.QTimer(self)
+        self._nee_timer.setInterval(1500)
+        self._nee_timer.timeout.connect(self._refresh_nee)
+        self._nee_timer.start()
+        self._refresh_nee()
 
         lay = lay_adv
         tip_adv = QtWidgets.QLabel(
@@ -7314,6 +7631,980 @@ class PowerCard(QtWidgets.QFrame):
         else:
             self.win.toast("切换失败：" + msg, False)
         self.refresh()
+
+
+class _EqTitleBar(QtWidgets.QWidget):
+    """调音窗口的标题条：拖它挪窗口，右边一个关闭。"""
+
+    def __init__(self, dlg) -> None:
+        super().__init__(dlg)
+        self.dlg = dlg
+        self.setFixedHeight(40)
+        self._drag = None
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(18, 0, 10, 0)
+        lay.setSpacing(8)
+        self.title = QtWidgets.QLabel("均衡器")
+        self.title.setObjectName("EqTitle")
+        lay.addWidget(self.title)
+        lay.addStretch(1)
+
+        self.btn_close = QtWidgets.QPushButton("✕")
+        self.btn_close.setObjectName("Mini")
+        self.btn_close.setFixedSize(30, 24)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setToolTip("关闭")
+        self.btn_close.clicked.connect(dlg.close)
+        lay.addWidget(self.btn_close)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._drag = event.globalPosition().toPoint() - self.dlg.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag is not None and (event.buttons() & Qt.LeftButton):
+            self.dlg.move(event.globalPosition().toPoint() - self._drag)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag = None
+        super().mouseReleaseEvent(event)
+
+
+class EqDialog(QtWidgets.QDialog):
+    """调音窗口：无边框 + 系统亚克力磨砂，配色跟着当前皮肤走。
+
+    跟主窗口走同一套：_system_blur 挂 acrylic，底色取皮肤的 bg-page，
+    液态玻璃开着时用更透的 alpha。窗口是透明的，所以磨砂是真透出来的。
+    """
+
+    def __init__(self, parent, cfg) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self._shell_alpha = 0.58
+        self._styled = False
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(False)
+        self.resize(700, 392)
+
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.shell = QtWidgets.QFrame(self)
+        self.shell.setObjectName("EqShell")
+        outer.addWidget(self.shell)
+
+        lay = QtWidgets.QVBoxLayout(self.shell)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.bar = _EqTitleBar(self)
+        lay.addWidget(self.bar)
+
+        self.panel = EqPanel(self.shell)
+        self.panel.setObjectName("EqPanel")
+        lay.addWidget(self.panel, 1)
+
+        # 壁纸层压在壳子下面：壳子半透明，壁纸从底下透上来，和主窗口一个观感
+        self.art = ArtLayer(self)
+        self.art.hide()
+        self.art.lower()
+
+        self._apply_shell_style()
+
+    # ---------- 皮肤 ----------
+    @staticmethod
+    def _theme_rgb(name: str) -> tuple:
+        try:
+            value = theme.render(f"@{name}")
+            if isinstance(value, str) and value.startswith("#") and len(value) == 7:
+                return int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16)
+        except Exception:  # noqa: BLE001
+            pass
+        return 14, 16, 21
+
+    @staticmethod
+    def _radius_px() -> float:
+        try:
+            return float(theme.render("@radius-lg"))
+        except Exception:  # noqa: BLE001
+            return 19.0
+
+    def _set_shell_alpha(self, alpha: float) -> None:
+        if self._styled and abs(alpha - self._shell_alpha) < 0.01:
+            return
+        self._shell_alpha = alpha
+        self._apply_shell_style()
+
+    def _apply_shell_style(self) -> None:
+        r, g, b = self._theme_rgb("bg-page")
+        self.setStyleSheet(qss() + theme.render(
+            """
+QFrame#EqShell {
+    background: rgba(%d, %d, %d, %s);
+    border: 1px solid @line-1;
+    border-radius: @radius-lg;
+}
+QWidget#EqPanel {
+    background: rgba(%d, %d, %d, 0.55);
+    border-bottom-left-radius: 18px;
+    border-bottom-right-radius: 18px;
+}
+QLabel#EqTitle { color: @fg-title; font-size: 13px; font-weight: 700; }
+""" % (r, g, b, self._shell_alpha, r, g, b)
+        ))
+        self._styled = True
+
+    def setTitle(self, text: str) -> None:  # noqa: N802
+        self.bar.title.setText(text or "均衡器")
+
+    # ---------- 壁纸 ----------
+    def _layout_art(self) -> None:
+        self.art.setGeometry(0, 0, self.width(), self.height())
+        self.art.set_radius(self._radius_px())
+
+    def _refresh_art(self) -> None:
+        """跟着主窗口的壁纸走：同一个文件、同一份模糊、同一个 tint。"""
+        cfg = getattr(self, "cfg", None)
+        if cfg is None:
+            return
+        self._layout_art()
+
+        want = bool(getattr(cfg, "art_show", False))
+        path = artwork.resolve(getattr(cfg, "art_file", "") or "")
+        w, h = self.width(), self.height()
+        pm = None
+        if want and path is not None and w > 8 and h > 8:
+            blur = max(0, int(getattr(cfg, "art_blur", 18) or 0)) if _glass_on else 0
+            key = (str(path), w, h, blur)
+            if getattr(self, "_art_key", None) == key and getattr(self, "_art_pm", None):
+                pm = self._art_pm
+            else:
+                pm = artwork.load(
+                    path,
+                    artwork.target_size(w, h),
+                    tint=theme.current().value("bg-page", "#0e1015"),
+                    blur=blur,
+                )
+                self._art_key = key
+                self._art_pm = pm
+
+        if pm is None or pm.isNull():
+            self.art.clear()
+            self.art.hide()
+            on = False
+        else:
+            self.art.setPixmap(pm)
+            self._layout_art()
+            self.art.show()
+            self.art.lower()
+            on = True
+
+        # 有壁纸就把壳子放松一点，不然人像被压成一片灰
+        self._set_shell_alpha(0.40 if on else 0.58)
+
+    # ---------- 磨砂 ----------
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        # 平台窗口刚建好，句柄要等这一轮事件循环之后才有效
+        QTimer.singleShot(0, self._apply_glass)
+        QTimer.singleShot(0, self._refresh_art)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if getattr(self, "art", None) is not None:
+            self._refresh_art()
+
+    def _apply_glass(self) -> None:
+        try:
+            hwnd = int(self.winId())
+        except Exception:  # noqa: BLE001
+            return
+        rgb = self._theme_rgb("bg-page")
+        mode = _system_blur(hwnd, 0x6A if _liquid_on else 0xA0, rgb)
+        try:
+            import ctypes
+
+            ctypes.windll.dwmapi.DwmFlush()
+        except Exception:  # noqa: BLE001
+            pass
+        log.info("均衡器窗口磨砂：%s", mode)
+
+
+def _rgba(color: str, alpha: float) -> str:
+    """`#20ffe0` + 0.16 → `rgba(32, 255, 224, 0.16)`。QSS 没法给 #hex 直接加透明度。"""
+    h = str(color or "").strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except Exception:  # noqa: BLE001
+        r, g, b = 32, 255, 224
+    return f"rgba({r}, {g}, {b}, {alpha:g})"
+
+
+class _AutoEqLoader(QtCore.QThread):
+    """后台拉索引，别把界面卡住。"""
+
+    ready = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, force: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.force = bool(force)
+
+    def run(self) -> None:  # noqa: D401
+        try:
+            self.ready.emit(autoeq.load_index(self.force))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
+class _AutoEqCurve(QtCore.QThread):
+    """后台取一条曲线并算成十段。"""
+
+    ready = Signal(dict, list, int)
+    failed = Signal(str)
+
+    def __init__(self, item: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.item = dict(item)
+
+    def run(self) -> None:  # noqa: D401
+        try:
+            bands, clipped = autoeq.pick_bands(self.item)
+            self.ready.emit(self.item, bands, clipped)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
+class AutoEqDialog(QtWidgets.QDialog):
+    """AutoEq 曲线库：搜型号、看清是哪个来源测的、套到十段上。
+
+    索引 8850 条，全部塞进列表会卡，所以只渲染前 200 条命中；
+    输入框空着时按字母序给一批，让用户知道有东西可选。
+    """
+
+    def __init__(self, parent=None, probe: dict | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("AutoEq 曲线库")
+        self.setModal(True)
+        self.resize(580, 560)
+        bg = theme.current().value("bg-page", "#0e1015")
+        self.setStyleSheet(qss() + "\nQDialog { background: %s; }" % bg)
+
+        self.items: list = []
+        self.result_data = None
+        self._loader = None
+        self._curve = None
+        self.probe = dict(probe or {})
+        self._auto_picked = False
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(10)
+
+        head = QtWidgets.QLabel("搜耳机型号，套用别人用仪器量出来的曲线")
+        head.setObjectName("Section")
+        lay.addWidget(head)
+
+        # 这台设备是谁：USB 和蓝牙能读出品牌或型号，板载模拟口只能靠上次的记忆
+        if self.probe:
+            dev_label = QtWidgets.QLabel(headset.describe(self.probe))
+            dev_label.setObjectName("Small")
+            dev_label.setWordWrap(True)
+            lay.addWidget(dev_label)
+
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("型号或品牌，例如 HyperX Cloud II / HD600 / AirPods Pro")
+        self.search.setStyleSheet(theme.render(
+            """
+QLineEdit {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid @line-1;
+    border-radius: 9px;
+    padding: 9px 11px;
+    color: @fg-title;
+}
+QLineEdit:focus { border: 1px solid @accent-line; }
+"""
+        ))
+        self.search.textChanged.connect(lambda _t: self._refill())
+        lay.addWidget(self.search)
+
+        self.list = QtWidgets.QListWidget()
+        accent = theme.current().value("accent", "#20ffe0")
+        self.list.setStyleSheet(theme.render(
+            """
+QListWidget {
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid @line-1;
+    border-radius: 10px;
+    color: @fg-2;
+    font-size: 13px;
+    outline: none;
+    padding: 4px;
+}
+QListWidget::item { height: 30px; padding-left: 8px; border-radius: 6px; }
+QListWidget::item:hover { background: rgba(255, 255, 255, 0.05); }
+QListWidget::item:selected { background: %s; color: @accent; }
+""" % _rgba(accent, 0.16)
+        ))
+        self.list.itemDoubleClicked.connect(lambda _i: self._take_current())
+        self.list.itemSelectionChanged.connect(self._on_select)
+        lay.addWidget(self.list, 1)
+
+        self.state = QtWidgets.QLabel("")
+        self.state.setObjectName("Small")
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(8)
+        self.btn_refresh = QtWidgets.QPushButton("更新索引")
+        self.btn_refresh.setObjectName("Mini")
+        self.btn_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_refresh.clicked.connect(lambda: self._load_index(True))
+        row.addWidget(self.btn_refresh)
+        row.addStretch(1)
+        self.btn_cancel = QtWidgets.QPushButton("取消")
+        self.btn_cancel.setCursor(Qt.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self.reject)
+        row.addWidget(self.btn_cancel)
+        self.btn_ok = QtWidgets.QPushButton("应用")
+        self.btn_ok.setObjectName("Mini")
+        self.btn_ok.setCursor(Qt.PointingHandCursor)
+        self.btn_ok.setEnabled(False)
+        self.btn_ok.clicked.connect(self._take_current)
+        row.addWidget(self.btn_ok)
+        lay.addLayout(row)
+
+        QTimer.singleShot(0, lambda: self._load_index(False))
+
+        # 控件都建好后再预填，否则 textChanged 会在 self.list 还不存在时打到 _refill
+        seed = str((self.probe.get("known") or {}).get("name") or self.probe.get("clean") or "").strip()
+        if seed:
+            self.search.setText(seed)
+
+    # ---------- 索引 ----------
+    def _load_index(self, force: bool) -> None:
+        if self._loader is not None and self._loader.isRunning():
+            return
+        self.btn_refresh.setEnabled(False)
+        self.state.setText("正在取型号索引（约 850 KB，第一次要等几秒）…")
+        self._loader = _AutoEqLoader(force, self)
+        self._loader.ready.connect(self._on_index)
+        self._loader.failed.connect(self._on_index_failed)
+        self._loader.start()
+
+    def _on_index(self, items: list) -> None:
+        self.items = list(items or [])
+        self.btn_refresh.setEnabled(True)
+        if not self.items:
+            self.state.setText("索引是空的，点「更新索引」重试")
+            return
+        self.state.setText(f"共 {len(self.items)} 条曲线，输入关键词缩小范围")
+        self._refill()
+
+    def _on_index_failed(self, msg: str) -> None:
+        self.btn_refresh.setEnabled(True)
+        self.state.setText("拿不到索引：" + msg + " —— 检查网络，或点「更新索引」再试")
+
+    # ---------- 列表 ----------
+    def _refill(self) -> None:
+        self.list.clear()
+        if not self.items:
+            return
+        q = self.search.text()
+
+        # 库里没这家时，先垫两条结构相近的，别让搜索结果一片空白
+        near = autoeq.near_items(self.items, q)
+        dim = QtGui.QColor(theme.current().value("fg-3", "#7c8b98"))
+        for it in near:
+            row = QtWidgets.QListWidgetItem(f'≈ {it["name"]}      ·  近似参考')
+            row.setData(Qt.UserRole, it)
+            row.setForeground(QtGui.QBrush(dim))
+            self.list.addItem(row)
+
+        hits = autoeq.search(self.items, q, limit=200)
+        fallback = ""
+        if not hits and q.strip():
+            # 设备名整串搜不到就退一步，只拿头一个词（通常是品牌）：
+            # `Xiaomi Buds 3 Pro` 库里没那么全，`Xiaomi` 能带出它家所有测过的型号
+            first = q.strip().split()[0]
+            if first and first.lower() != q.strip().lower():
+                hits = autoeq.search(self.items, first, limit=200)
+                if hits:
+                    fallback = first
+
+        # 上次在这台硬件上选的型号顶到最前，插回来一眼能认
+        known = str((self.probe.get("known") or {}).get("name") or "")
+        if known and hits:
+            top = [it for it in hits if str(it.get("name")) == known]
+            if top:
+                hits = top + [it for it in hits if str(it.get("name")) != known]
+
+        for it in hits:
+            tail = it["source"] + ((" · " + it["rig"]) if it.get("rig") else "")
+            mark = "★ " if known and str(it.get("name")) == known else ""
+            row = QtWidgets.QListWidgetItem(f'{mark}{it["name"]}      ·  {tail}')
+            row.setData(Qt.UserRole, it)
+            self.list.addItem(row)
+        self.btn_ok.setEnabled(False)
+
+        # 头一次填表时能确定是哪一款就直接选上，省一次点击
+        if not self._auto_picked and hits:
+            self._auto_picked = True
+            want = known or str(self.probe.get("clean") or "")
+            target = None
+            if want:
+                norm = want.lower().replace(" ", "")
+                for i in range(self.list.count()):
+                    data = self.list.item(i).data(Qt.UserRole) or {}
+                    if str(data.get("name", "")).lower().replace(" ", "") == norm:
+                        target = i
+                        break
+            if target is None and known:
+                for i in range(self.list.count()):
+                    data = self.list.item(i).data(Qt.UserRole) or {}
+                    if str(data.get("name")) == known:
+                        target = i
+                        break
+            if target is not None:
+                self.list.setCurrentRow(target)
+                return
+
+        brand = autoeq.no_data_brand(q)
+        if brand:
+            extra = "，上面两条近似的是结构接近的" if near else ""
+            self.state.setText(f"库里没有「{brand}」的实测数据{extra}")
+        elif not hits and q.strip():
+            self.state.setText(f"没搜到「{q.strip()}」，换个写法试试，比如只打型号里的数字")
+        elif fallback:
+            self.state.setText(f"按「{fallback}」筛出 {len(hits)} 条，从里面挑一款")
+        elif q.strip() and hits:
+            self.state.setText(f"按「{q.strip().strip()}」筛出 {len(hits)} 条，从里面挑一款")
+
+    def _on_select(self) -> None:
+        row = self.list.currentItem()
+        self.btn_ok.setEnabled(row is not None)
+        if row is None:
+            return
+        it = row.data(Qt.UserRole) or {}
+        rig = f' · 测量装置 {it["rig"]}' if it.get("rig") else ""
+        self.state.setText(f'来源 {it.get("source", "")}{rig} —— 双击或点「应用」套用')
+
+    # ---------- 取曲线 ----------
+    def _take_current(self) -> None:
+        row = self.list.currentItem()
+        if row is None:
+            return
+        if self._curve is not None and self._curve.isRunning():
+            return
+        item = row.data(Qt.UserRole)
+        if not isinstance(item, dict):
+            return
+        self.btn_ok.setEnabled(False)
+        self.state.setText(f'正在取「{item.get("name")}」的曲线…')
+        self._curve = _AutoEqCurve(item, self)
+        self._curve.ready.connect(self._on_curve)
+        self._curve.failed.connect(self._on_curve_failed)
+        self._curve.start()
+
+    def _on_curve(self, item: dict, bands: list, clipped: int) -> None:
+        self.result_data = (item, bands, clipped)
+        self.btn_ok.setEnabled(True)
+        self.accept()
+
+    def _on_curve_failed(self, msg: str) -> None:
+        self.btn_ok.setEnabled(self.list.currentItem() is not None)
+        self.state.setText("取曲线失败：" + msg + " —— 再点一次「应用」重试")
+
+    def done(self, result: int) -> None:
+        # 线程还活着就先等它收尾，否则窗口关了线程还在跑，Qt 会警告
+        for th in (self._loader, self._curve):
+            if th is not None and th.isRunning():
+                th.wait(2000)
+        super().done(result)
+
+
+class _ApoSetupWorker(QtCore.QThread):
+    """装 APO / 挂设备要弹 UAC、重启音频服务，会卡三五秒，扔线程里跑。"""
+
+    done = QtCore.Signal(bool, str)
+
+    def __init__(self, mode: str = "setup", guid: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.mode = mode
+        self.guid = guid
+
+    def run(self) -> None:
+        try:
+            if self.mode == "mount":
+                ok, msg = apo_setup.mount([self.guid])
+            else:
+                ok, msg = apo_setup.setup_all()
+        except Exception as exc:  # noqa: BLE001
+            ok, msg = False, str(exc)
+        self.done.emit(ok, msg)
+
+
+class EqCard(QtWidgets.QFrame):
+    """工具页的均衡器卡：借 Equalizer APO 给当前播放设备补一条曲线。
+
+    真正的处理在 APO 那边（系统级，所有程序的声音都过），燧镜只负责
+    写 config 目录里的 flint.txt 和摆界面。按设备各存一套曲线，所以
+    Alt+Z 在耳机和音箱之间来回切，两边各用各的，不用重写配置。
+
+    APO 本身也由这张卡负责装和挂（apo_setup），用户不用再去官网下、
+    也不用开 DeviceSelector 勾设备 —— 那两步是以前最多人卡住的地方。
+    """
+
+    # 模组可能从自己的线程往 eq_bus 里写声明，用信号排队回主线程重写配置
+    _mod_eq = QtCore.Signal()
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.cfg = win.cfg
+        self._dlg = None
+        self._dlg_panel = None
+        self._setup_busy = False
+        self._setup_worker = None
+        self._setup_mode = "setup"
+
+        # 模组声明 EQ 后由 eq_bus 通知这里重写一遍（跨线程，走信号排队）
+        self._mod_eq.connect(self._flush)
+        eq_bus.set_listener(self._mod_eq.emit)
+
+        # 拖动竖杠时别每像素都落盘：攒 140ms 再写一次，免得 APO 反复重载爆音
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(140)
+        self._timer.timeout.connect(self._flush)
+
+        self.setObjectName("Card")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(16, 11, 16, 11)
+        lay.setSpacing(8)
+
+        head = QtWidgets.QHBoxLayout()
+        title = QtWidgets.QLabel("均衡器")
+        title.setObjectName("Section")
+        head.addWidget(title)
+        head.addStretch(1)
+
+        self.switch = QtWidgets.QPushButton("启用")
+        self.switch.setObjectName("Mini")
+        self.switch.setCheckable(True)
+        self.switch.setCursor(Qt.PointingHandCursor)
+        self.switch.setToolTip("改动立刻生效，不用重启任何东西（走系统级 APO）")
+        self.switch.toggled.connect(self._on_switch)
+        head.addWidget(self.switch)
+
+        self.btn_tune = QtWidgets.QPushButton("调音")
+        self.btn_tune.setObjectName("Mini")
+        self.btn_tune.setCursor(Qt.PointingHandCursor)
+        self.btn_tune.clicked.connect(self.open_panel)
+        head.addWidget(self.btn_tune)
+
+        # 只在「没装」或「当前设备没挂上」时露脸，平时不占地方
+        self.btn_setup = QtWidgets.QPushButton("一键就位")
+        self.btn_setup.setObjectName("Mini")
+        self.btn_setup.setCursor(Qt.PointingHandCursor)
+        self.btn_setup.setToolTip("自动装 Equalizer APO 并把所有输出设备挂上（会要一次管理员权限）")
+        self.btn_setup.clicked.connect(self._on_setup)
+        self.btn_setup.hide()
+        head.addWidget(self.btn_setup)
+        lay.addLayout(head)
+
+        # 说明放在第二行，跟「反作弊优化」「准星」那几张卡的排法一致
+        self.state = QtWidgets.QLabel("检测中…")
+        self.state.setObjectName("Small")
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+
+        QTimer.singleShot(240, self.refresh)
+
+    # ---------- 设备与配置 ----------
+    def device(self) -> str:
+        """当前默认播放设备的友好名，也就是 APO 的 Device: 要匹配的东西。"""
+        try:
+            return audioout.device_name(audioout.get_default_render()) or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _profile(self, dev: str) -> dict:
+        prof = (self.cfg.eq_profiles or {}).get(dev)
+        if not isinstance(prof, dict):
+            return {"bands": [0.0] * apo.EQ_BANDS, "enabled": False, "model": ""}
+        bands = list(prof.get("bands") or [])
+        while len(bands) < apo.EQ_BANDS:
+            bands.append(0.0)
+        return {
+            "bands": bands[: apo.EQ_BANDS],
+            "enabled": bool(prof.get("enabled")),
+            "model": str(prof.get("model") or ""),
+            "preset": str(prof.get("preset") or ""),
+        }
+
+    def _store(self, dev: str, prof: dict) -> None:
+        self.cfg.eq_profiles = dict(self.cfg.eq_profiles or {})
+        self.cfg.eq_profiles[dev] = {
+            "bands": [round(float(b), 1) for b in prof.get("bands") or []],
+            "enabled": bool(prof.get("enabled")),
+            "model": str(prof.get("model") or ""),
+            "preset": str(prof.get("preset") or ""),
+        }
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _describe(prof: dict) -> str:
+        if prof.get("preset"):
+            return str(prof["preset"])
+        if prof.get("model"):
+            return str(prof["model"])
+        bands = prof.get("bands") or []
+        if bands and any(abs(float(b)) >= 0.05 for b in bands):
+            return "自定义"
+        return "平直"
+
+    # ---------- 写盘 ----------
+    def _flush(self) -> None:
+        if not apo.is_installed():
+            return
+        if not getattr(self.cfg, "eq_ready", False):
+            ok, msg = apo.take_over()
+            if not ok:
+                self.win.toast("接管 APO 配置失败：" + msg, False)
+                return
+            self.cfg.eq_ready = True
+            try:
+                self.cfg.save()
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("均衡器：%s", msg)
+
+        profs = {}
+        for name, prof in (self.cfg.eq_profiles or {}).items():
+            bands = [float(b) for b in prof.get("bands") or []]
+            while len(bands) < apo.EQ_BANDS:
+                bands.append(0.0)
+            bands = bands[: apo.EQ_BANDS]
+            profs[name] = {
+                "bands": bands,
+                "enabled": bool(prof.get("enabled")),
+                "preamp": apo.preamp_for(bands),
+            }
+
+        extras = eq_bus.by_device()
+        # 模组给某台设备叠了 EQ，但本机还没存过那台的曲线：补一段空的，
+        # 否则那几行没有 Device: 头，会挂到上一台设备的作用域里去
+        for dev in extras:
+            if dev:
+                profs.setdefault(dev, {"bands": [0.0] * apo.EQ_BANDS,
+                                       "enabled": False, "preamp": 0.0})
+        # 全是「所有设备都叠」的声明时，落到当前这台
+        if not profs and extras.get(""):
+            cur = self.device()
+            if cur:
+                profs[cur] = {"bands": [0.0] * apo.EQ_BANDS,
+                              "enabled": False, "preamp": 0.0}
+        if not profs:
+            return
+        ok, msg = apo.write_profiles(profs, extras)
+        if not ok:
+            self.win.toast("写均衡器配置失败：" + msg, False)
+            log.warning("均衡器写入失败：%s", msg)
+
+    # ---------- 界面 ----------
+    def _default_guid(self) -> str:
+        try:
+            return apo_setup.guid_of(audioout.get_default_render())
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def refresh(self) -> None:
+        installed = apo.is_installed()
+        dev = self.device()
+        usable = installed and bool(dev)
+
+        self.switch.setEnabled(usable)
+        self.btn_tune.setEnabled(usable)
+        self.btn_setup.setEnabled(not self._setup_busy)
+
+        if not installed:
+            self._setup_mode = "setup"
+            self.btn_setup.setText("一键装好")
+            self.btn_setup.show()
+            self.state.setText("还没装 Equalizer APO —— 点「一键装好」，装完自动挂上设备")
+            return
+        if not dev:
+            self.btn_setup.hide()
+            self.state.setText("读不到当前输出设备")
+            return
+
+        gid = self._default_guid()
+        if gid and not apo_setup.is_mounted(gid):
+            # 装了但没挂上才是真的「没生效」，以前用户就卡在这儿：
+            # 开关点了半天没反应，其实声音根本没过 APO
+            self._setup_mode = "mount"
+            self.btn_setup.setText("挂上这台")
+            self.btn_setup.show()
+            self.state.setText(f"「{dev}」还没挂上 APO，现在开关不会有声音变化")
+            return
+
+        self.btn_setup.hide()
+        prof = self._profile(dev)
+        on = bool(prof.get("enabled"))
+        text = f"当前：{dev} · {self._describe(prof) if on else '原版'}"
+        extra = eq_bus.summary()
+        if extra:
+            text += f" · {extra}"
+        self.state.setText(text)
+        blocker = QtCore.QSignalBlocker(self.switch)
+        self.switch.setChecked(on)
+        del blocker
+        self._dlg_reload()
+
+    def setup_now(self) -> None:
+        """给 --apo-setup 用：提权重启回来后直接接着做，用户不用再点一遍。"""
+        self._on_setup()
+
+    def _on_setup(self) -> None:
+        if self._setup_busy:
+            return
+        # 挂设备不需要管理员：注册表那几个键给了 BUILTIN\Users 的 SetValue，
+        # winreg 精确请求 KEY_SET_VALUE 就能写。只有装 APO 才必须提权。
+        if self._setup_mode != "mount" and not apo_setup.is_admin():
+            # 标准 token 下每改一次注册表都要过 UAC，而确认框在后台起的进程里
+            # 极容易一闪就被关掉（实测返回 1223 = 用户取消，等 40~120 秒）。
+            # 与其让用户反复点，不如一次把燧镜提起来，后面全程不再弹。
+            ret = QtWidgets.QMessageBox.question(
+                self,
+                "需要管理员权限",
+                "装 Equalizer APO、把输出设备挂上去都要改系统设置，需要管理员权限。\n\n"
+                "现在把燧镜以管理员身份重启一次，之后这些操作就不用再点确认了。\n"
+                "会关掉当前窗口，重启后自动接着做完。",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.Yes,
+            )
+            if ret != QtWidgets.QMessageBox.Yes:
+                return
+            if ace.relaunch_as_admin(after="--apo-setup"):
+                ipc.release_mutex()   # 先松手，提权实例不用等这边收尾
+                self.win._quitting = True
+                QtWidgets.QApplication.quit()
+            else:
+                self.win.toast("提权重启被取消或失败", False)
+            return
+        self._setup_busy = True
+        self.btn_setup.setEnabled(False)
+        self.btn_setup.setText("处理中…")
+        self.state.setText("正在装 / 挂载；弹出管理员窗口请允许，完成后音频会断一下再恢复")
+        self.win.toast("开始一键就位，稍等几秒")
+
+        worker = _ApoSetupWorker(self._setup_mode, self._default_guid(), self)
+        worker.done.connect(self._on_setup_done)
+        worker.finished.connect(worker.deleteLater)
+        self._setup_worker = worker
+        worker.start()
+
+    def _on_setup_done(self, ok: bool, msg: str) -> None:
+        self._setup_busy = False
+        self._setup_worker = None
+        log.info("均衡器一键就位：%s / %s", ok, msg)
+        self.win.toast(("就位完成：" if ok else "没成：") + msg, ok)
+        self.refresh()
+        if ok:
+            self._flush()
+
+    def _on_switch(self, on: bool) -> None:
+        dev = self.device()
+        if not dev:
+            self.refresh()
+            return
+        prof = self._profile(dev)
+        prof["enabled"] = bool(on)
+        self._store(dev, prof)
+        self._flush()
+        self.refresh()
+        self.win.toast(f"均衡器{'已开' if on else '已关'}：{dev}")
+
+    def open_panel(self) -> None:
+        if not apo.is_installed():
+            self.win.toast("先装 Equalizer APO", False)
+            return
+        if not self.device():
+            self.win.toast("读不到当前输出设备", False)
+            return
+        if self._dlg is None:
+            self._build_dialog()
+        self._dlg_reload()
+        self._dlg.show()
+        self._dlg.raise_()
+        self._dlg.activateWindow()
+
+    def _build_dialog(self) -> None:
+        dlg = EqDialog(self.win, self.cfg)
+        dlg.panel.changed.connect(lambda: self._on_panel())
+        dlg.panel.preset_save.connect(self._on_preset_save)
+        dlg.panel.preset_delete.connect(self._on_preset_delete)
+        dlg.panel.model_pick.connect(self._open_autoeq)
+        self._dlg = dlg
+        self._dlg_panel = dlg.panel
+
+    def _dlg_reload(self) -> None:
+        if self._dlg is None or self._dlg_panel is None:
+            return
+        dev = self.device()
+        prof = self._profile(dev) if dev else {"bands": [0.0] * apo.EQ_BANDS,
+                                               "enabled": False, "model": "", "preset": ""}
+        self._dlg.setTitle(f"均衡器 · {dev}" if dev else "均衡器")
+        self._dlg_panel.set_values(prof["bands"])
+        self._dlg_panel.set_on(prof["enabled"])
+        self._dlg_panel.set_custom(self.cfg.eq_presets or [], prof.get("preset") or "")
+        # 选中自定义预设时下拉里已经有名字了，hint 只留给型号这种下拉显示不了的
+        self._dlg_panel.set_hint(prof.get("model") or "")
+
+    # ---------- 自定义预设 ----------
+    # ---------- 型号曲线 ----------
+    def _open_autoeq(self) -> None:
+        panel = self._dlg_panel
+        if panel is None:
+            return
+        dev = self.device()
+        probe: dict = {}
+        try:
+            probe = headset.probe(audioout.get_default_render(), dev)
+        except Exception as exc:  # noqa: BLE001
+            log.info("耳机识别失败：%s", exc)
+        dlg = AutoEqDialog(self.win, probe)
+        if dlg.exec() != QtWidgets.QDialog.Accepted or not dlg.result_data:
+            return
+        item, bands, clipped = dlg.result_data
+        label = f'{item.get("name")}（{item.get("source")}）'
+
+        panel.set_values(bands)
+        panel.set_on(True)
+        panel.set_hint(label)
+        # 套的是曲线，不是自定义预设，下拉回占位
+        panel.set_custom(self.cfg.eq_presets or [], "")
+
+        if dev:
+            self._store(dev, {"bands": bands, "enabled": True, "model": label, "preset": ""})
+            self.state.setText(f"当前：{dev} · {label}")
+        # 记住「这副硬件 = 这款型号」，下次插回来它自己置顶，不用再找
+        try:
+            headset.remember(str(probe.get("hwid") or ""), item)
+        except Exception as exc:  # noqa: BLE001
+            log.info("记住耳机型号失败：%s", exc)
+        blocker = QtCore.QSignalBlocker(self.switch)
+        self.switch.setChecked(True)
+        del blocker
+
+        self._flush()
+        tail = f"，{clipped} 段超出 ±12 dB 已压平" if clipped else ""
+        self.win.toast(f"已套用 {label}{tail}")
+        log.info("均衡器套用 AutoEq：%s 十段=%s 钳=%d", label, bands, clipped)
+
+    def _on_preset_save(self) -> None:
+        panel = self._dlg_panel
+        if panel is None:
+            return
+        items = list(self.cfg.eq_presets or [])
+        default = f"自定义 {len(items) + 1}"
+        name, ok = QtWidgets.QInputDialog.getText(
+            self._dlg, "保存预设", "给这条曲线起个名字：", text=default
+        )
+        if not ok:
+            return
+        name = str(name or "").strip()[:24]
+        if not name:
+            return
+
+        replaced = any(str(it.get("name")) == name for it in items)
+        items = [it for it in items if str(it.get("name")) != name]
+        items.append({"name": name, "bands": panel.values()})
+        self.cfg.eq_presets = items[-40:]
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+        panel.set_custom(self.cfg.eq_presets, name)
+        dev = self.device()
+        if dev:
+            prof = self._profile(dev)
+            prof["preset"] = name
+            self._store(dev, prof)
+        self.win.toast(("预设已更新：" if replaced else "预设已保存：") + name)
+        log.info("均衡器预设%s：%s", "更新" if replaced else "保存", name)
+
+    def _on_preset_delete(self, idx: int) -> None:
+        items = list(self.cfg.eq_presets or [])
+        if not (0 <= int(idx) < len(items)):
+            return
+        name = str(items[int(idx)].get("name") or "")
+
+        box = QtWidgets.QMessageBox(self._dlg)
+        box.setWindowTitle("删除预设")
+        box.setIcon(QtWidgets.QMessageBox.Question)
+        box.setText(f"删掉预设「{name}」？")
+        btn_yes = box.addButton("删除", QtWidgets.QMessageBox.AcceptRole)
+        box.addButton("取消", QtWidgets.QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not btn_yes:
+            return
+
+        items.pop(int(idx))
+        self.cfg.eq_presets = items
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+        dev = self.device()
+        if dev:
+            prof = self._profile(dev)
+            if prof.get("preset") == name:
+                prof["preset"] = ""
+                self._store(dev, prof)
+        if self._dlg_panel is not None:
+            self._dlg_panel.set_custom(items)
+            self._dlg_panel.set_hint("")
+        self.refresh()
+        self.win.toast("已删除预设：" + name)
+        log.info("均衡器预设删除：%s", name)
+
+    def _on_panel(self) -> None:
+        panel = self._dlg_panel
+        dev = self.device()
+        if panel is None or not dev:
+            return
+        self._store(dev, {
+            "bands": panel.values(),
+            "enabled": panel.is_on(),
+            "model": "",
+            "preset": panel.current_preset(),
+        })
+        self.state.setText(f"当前：{dev} · {self._describe(self._profile(dev)) if panel.is_on() else '原版'}")
+        blocker = QtCore.QSignalBlocker(self.switch)
+        self.switch.setChecked(panel.is_on())
+        del blocker
+        if not self._timer.isActive():
+            self._timer.start()
 
 
 class CrossCard(QtWidgets.QFrame):
@@ -12340,7 +13631,11 @@ class MiniPlayer(QtWidgets.QFrame):
         super().__init__(win)
         self.win = win
         self.player = getattr(win, "player", None)
+        self.hub = getattr(win, "music_hub", None)
         self._cov_url = ""
+        self._cov_key = None
+        self._external = False
+        self._sid = ""
         self.setObjectName("Island")
         self.setFixedSize(300, 44)
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -12667,8 +13962,16 @@ class MiniPlayer(QtWidgets.QFrame):
 
     def _seek_up(self) -> None:
         self._drag = False
-        if self._dur > 0 and self.player is not None:
-            self.player.seek(int(self._dur * self.seek.value() / 1000.0))
+        if self._dur <= 0:
+            return
+        target = self._dur * self.seek.value() / 1000.0  # 毫秒
+        act = self._cur_hub_source()
+        if act.get("sid") and (act.get("kind") or "") != "builtin":
+            if act.get("can_seek") and self.hub is not None:
+                self.hub.seek(target / 1000.0)
+            return
+        if self.player is not None:
+            self.player.seek(int(target))
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
         """点空白（封面 / 歌名 / 波形那一片）才展开收起。按钮和进度条是各自的事件目标，不受影响。"""
@@ -12686,11 +13989,43 @@ class MiniPlayer(QtWidgets.QFrame):
         super().mousePressEvent(event)
 
     # ---------------- 控制 ----------------
+    def _cant_control_tip(self, act) -> None:
+        """按不动的时候说清楚为什么，网易云指到音乐页那个接管按钮。"""
+        app = act.get("app") or "这个播放器"
+        if "网易云" in app:
+            self.win.toast("网易云没开放系统媒体控制，去音乐页点「接管网易云」就能按了")
+        else:
+            self.win.toast("%s 没对外开系统媒体控制，只能看不能按" % app)
+
+    def _cur_hub_source(self) -> dict:
+        """中枢眼里此刻该伺候的那个源；拿不到就返回空。"""
+        hub = self.hub
+        if hub is None:
+            return {}
+        try:
+            return hub.active() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
     def _prev(self) -> None:
+        act = self._cur_hub_source()
+        if act.get("sid"):
+            if not act.get("controllable"):
+                self._cant_control_tip(act)
+                return
+            if self.hub.prev():
+                return
         if self.player is not None and self.player.queue:
             self.player.prev()
 
     def _toggle(self) -> None:
+        act = self._cur_hub_source()
+        if act.get("sid"):
+            if not act.get("controllable"):
+                self._cant_control_tip(act)
+                return
+            if self.hub.toggle():
+                return
         if self.player is None:
             return
         if not self.player.queue:
@@ -12699,6 +14034,13 @@ class MiniPlayer(QtWidgets.QFrame):
         self.player.toggle()
 
     def _next(self) -> None:
+        act = self._cur_hub_source()
+        if act.get("sid"):
+            if not act.get("controllable"):
+                self._cant_control_tip(act)
+                return
+            if self.hub.next():
+                return
         if self.player is not None and self.player.queue:
             self.player.next()
 
@@ -12737,53 +14079,150 @@ class MiniPlayer(QtWidgets.QFrame):
         self.cover.setPixmap(small)
         self.cover_big.setPixmap(_round_pixmap(pm, 12))
 
-    def refresh(self) -> None:
+    def _snapshot(self) -> dict:
+        """中枢与内置播放器统一成一份：叫什么、在不在放、进度、「能不能按」。
+
+        中枢（music.Hub）看的是全机正在出声的那一个，可能是网易云、QQ 音乐，
+        也可能是燧镜自己；拿不到才退回内置播放器。
+        """
+        hub = self.hub
+        if hub is not None:
+            try:
+                a = hub.active() or {}
+            except Exception:  # noqa: BLE001
+                a = {}
+            if a.get("sid") and a.get("title"):
+                kind = a.get("kind") or ""
+                return {
+                    "name": a.get("title") or "",
+                    "artist": a.get("artist") or "",
+                    "playing": bool(a.get("playing")),
+                    "pos": float(a.get("pos") or 0.0),   # 秒
+                    "dur": float(a.get("dur") or 0.0),
+                    "cover": a.get("cover"),
+                    "cover_url": a.get("cover_url") or "",
+                    "pct": float(a.get("pct", -1) or -1),
+                    "external": kind != "builtin",
+                    "source": a.get("app") or "",
+                    "controllable": bool(a.get("controllable")),
+                    "can_seek": bool(a.get("can_seek")),
+                    "volume": None,
+                }
         p = self.player
         if p is None:
-            self.hide()
-            return
-        st = p.state()
-        t = st["track"] or {}
+            return {}
+        try:
+            st = p.state()
+        except Exception:  # noqa: BLE001
+            return {}
+        t = st.get("track") or {}
         if not t.get("name"):
+            return {}
+        return {
+            "name": t.get("name") or "",
+            "artist": t.get("artist") or "",
+            "playing": bool(st.get("playing")),
+            "pos": float(st.get("pos") or 0.0) / 1000.0,
+            "dur": float(st.get("dur") or 0.0) / 1000.0,
+            "cover": None,
+            "cover_url": t.get("cover") or "",
+            "external": False,
+            "source": "燧镜",
+            "controllable": True,
+            "can_seek": True,
+            "volume": float(st.get("volume", getattr(p, "volume", 0.7)) or 0.0),
+        }
+
+    def refresh(self) -> None:
+        snap = self._snapshot()
+        if not snap:
             self._hide()
             return
         stack = getattr(self.win, "stack", None)
         if stack is not None and stack.currentWidget() is getattr(self.win, "music_page", None):
             self._hide()
             return
-        name = t.get("name") or ""
-        art = t.get("artist") or ""
-        playing = bool(st["playing"])
-        self._dur = int(st["dur"] or 0)
+
+        name = snap["name"]
+        art = snap["artist"]
+        playing = snap["playing"]
+        external = bool(snap["external"])
+        ok = bool(snap["controllable"])
+        self._external = external
+        self._dur = int(snap["dur"] * 1000)
+
         self.tit.setText(name)
         self.tit_big.setText(name)
-        self.art_big.setText(art or "未知歌手")
+        if external:
+            self.art_big.setText("%s · 来自 %s" % (art or "未知歌手", snap["source"] or "别的播放器"))
+        else:
+            self.art_big.setText(art or "未知歌手")
+
+        tip = "%s — %s" % (name, art or "未知歌手")
+        if not ok:
+            tip += "\n这个播放器没对外开系统媒体控制，只能看不能按"
+        self.tit.setToolTip(tip)
+        self.tit_big.setToolTip(tip)
+        self.setToolTip("点一下展开，再点收起")
+
         if not self._drag:
-            self.time_big.setText(
-                "%s / %s" % (_mmss(st["pos"] / 1000.0), _mmss(st["dur"] / 1000.0))
-            )
-            ratio = (st["pos"] / st["dur"]) if st["dur"] else 0.0
-            ratio = max(0.0, min(1.0, ratio))
+            pct = float(snap.get("pct", -1) or -1)
+            if pct >= 0:
+                # 网易云这类只给百分比、不给秒数的源
+                self.time_big.setText("%d%%" % int(round(min(1.0, pct) * 100)))
+                ratio = min(1.0, max(0.0, pct))
+            else:
+                if snap["dur"] > 0:
+                    self.time_big.setText("%s / %s" % (_mmss(snap["pos"]), _mmss(snap["dur"])))
+                else:
+                    self.time_big.setText("")
+                ratio = (snap["pos"] / snap["dur"]) if snap["dur"] else 0.0
+                ratio = max(0.0, min(1.0, ratio))
             self.seek.blockSignals(True)
             self.seek.setValue(int(ratio * 1000))
             self.seek.blockSignals(False)
-        vol = float(st.get("volume", getattr(p, "volume", 0.7)) or 0.0)
-        if not self._vol_drag:
-            self.vol.blockSignals(True)
-            self.vol.setValue(int(round(max(0.0, min(1.0, vol)) * 100)))
-            self.vol.blockSignals(False)
-            self.vol_pct.setText("%d%%" % int(round(max(0.0, min(1.0, vol)) * 100)))
+        self.seek.setEnabled(bool(snap["can_seek"]) and self._dur > 0)
+
+        # 音量：外部播放器改不到（系统媒体会话不提供音量），这时滑块只能是摆设
+        self.vol.setEnabled(not external)
+        self.vol_icon.setEnabled(not external)
+        if external:
+            self.vol_pct.setText("—")
+            self.vol.setToolTip("外部播放器的音量要在它自己那边调")
+        else:
+            vol = float(snap.get("volume") or 0.0)
+            if not self._vol_drag:
+                self.vol.blockSignals(True)
+                self.vol.setValue(int(round(max(0.0, min(1.0, vol)) * 100)))
+                self.vol.blockSignals(False)
+                self.vol_pct.setText("%d%%" % int(round(max(0.0, min(1.0, vol)) * 100)))
+            self.vol.setToolTip("音量：拖一下或滚轮调")
+
+        for b in (self.btn_prev, self.btn_play, self.btn_next,
+                  self.btn_prev_big, self.btn_play_big, self.btn_next_big):
+            b.setEnabled(ok)
+
         self.bar.set_playing(playing)
         self.btn_play.setIcon(self._icons["pause" if playing else "play"])
         self.btn_play_big.setIcon(self._icons["pause_big" if playing else "play_big"])
-        cov = t.get("cover") or ""
-        if cov != self._cov_url:
-            self._cov_url = cov
+
+        cov = snap.get("cover")
+        sig = ("b", len(cov), hash(cov[:64])) if cov else ("u", snap.get("cover_url") or "")
+        if sig != self._cov_key:
+            self._cov_key = sig
             if cov:
-                load_cover(cov, 54, self._set_cover)
+                pm = QtGui.QPixmap()
+                if pm.loadFromData(cov):
+                    self._set_cover(pm)
+                else:
+                    self.cover.setPixmap(_note_icon(11))
+                    self.cover_big.setPixmap(_note_icon(20))
+            elif snap.get("cover_url"):
+                load_cover(snap["cover_url"], 54, self._set_cover)
             else:
                 self.cover.setPixmap(_note_icon(11))
                 self.cover_big.setPixmap(_note_icon(20))
+
         self.place()
         if not self.isVisible():
             self.show()
@@ -13800,6 +15239,20 @@ class MusicPage(QtWidgets.QWidget):
         )
         self.chk_bar.clicked.connect(self._on_bar)
         top.addWidget(self.chk_bar)
+
+        # 独占 / 网易云这些开关都搬进了设置里的「音乐」页，这儿只留一个入口
+        self.btn_mset = QtWidgets.QPushButton("⚙")
+        self.btn_mset.setFixedSize(30, 30)
+        self.btn_mset.setCursor(Qt.PointingHandCursor)
+        self.btn_mset.setToolTip("音乐设置：独占、网易云接管")
+        self.btn_mset.setStyleSheet(
+            "QPushButton{padding:0px;font-size:14px;border-radius:9px;"
+            "background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);"
+            "color:#d8e6ef;}"
+            "QPushButton:hover{background:rgba(255,255,255,.13);color:#37e6cd;}"
+        )
+        self.btn_mset.clicked.connect(lambda: self.win.show_settings("音乐"))
+        top.addWidget(self.btn_mset)
         root.addLayout(top)
 
         # ---------- 主体：左边歌单，右边列表 ----------
@@ -14598,6 +16051,14 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+        # 正在播放中枢：谁在出声就认谁
+        #   · 系统媒体会话（WinRT）：歌名、封面、进度、控制都准，QQ 音乐/酷狗/酷我/浏览器走这条
+        #   · 进程峰值兜底：客户端没上报系统会话时，靠声卡上这个进程的音量认出它在放
+        #   · 内置播放器：燧镜自己放歌，也走同一张表
+        self.music_hub = music.Hub(player=self.player, cfg=self.cfg, parent=self)
+        self.music = self.music_hub   # 老名字，别让还按 self.music 找的地方扑空
+        QTimer.singleShot(1200, self.music_hub.start)
+
         self._build_ui()
         self._art_tinted = None
         self._build_art()
@@ -14618,9 +16079,6 @@ class MainWindow(QtWidgets.QWidget):
             QTimer.singleShot(200, self.register_hotkeys)
 
         # 系统监控（控制面板上那四张小卡）
-        # 老那套“读系统媒体会话”的通道不用了，音乐页自带播放器
-        self.music = None
-
         self.sysmon = sysmon.SysMon(2500, self)
         self.sysmon.updated.connect(self._on_sysmon)
         self.sysmon.start()
@@ -14645,7 +16103,7 @@ class MainWindow(QtWidgets.QWidget):
 
         # 记下首次运行 / 上次启动 / 第几次开 —— 求助包的「版本.txt」要用
         self._touch_launch()
-        # 功能版本（1.x.0）升级后首弹一次「燧镜又更新啦」，补丁版不弹
+        # 版本变了就弹一次「燧镜又更新啦」，内容取 CHANGELOG 最新那条
         QTimer.singleShot(1200, self._maybe_update_welcome)
 
 
@@ -15305,6 +16763,9 @@ class MainWindow(QtWidgets.QWidget):
         self.power_card = PowerCard(self)
         self.tools_lay.addWidget(self.power_card)
 
+        self.eq_card = EqCard(self)
+        self.tools_lay.addWidget(self.eq_card)
+
         self.tools_card = ToolsCard(self)
         self.tools_lay.addWidget(self.tools_card)
 
@@ -15442,12 +16903,19 @@ class MainWindow(QtWidgets.QWidget):
         self.mode_island.hide()
         if self.player is not None:
             self.player.changed.connect(self.island.refresh)
+        self.music_hub.active_changed.connect(self.island.refresh)
 
         # 桌面音乐悬浮条：屏幕上的独立小窗（跟帧率窗一类），不是窗口里这条
-        self.music_bar = musicbar.MusicBar(self.player, self.cfg)
+        self.music_bar = musicbar.MusicBar(self.player, self.cfg, hub=self.music_hub)
         self.music_bar.hide()
         if self.player is not None:
             self.player.changed.connect(self.music_bar.sync)
+        self.music_hub.active_changed.connect(self.music_bar.sync)
+        # 网易云在放但没接通时提一次：告诉用户去音乐页点「接管网易云」
+        try:
+            self.music_hub.netease_hint.connect(lambda t: self.toast(t))
+        except Exception:  # noqa: BLE001
+            pass
 
         # 切页时页签高亮跟着走（托盘菜单里切过去也同步）
         self.stack.currentChanged.connect(self._on_stack_page)
@@ -17092,13 +18560,16 @@ class MainWindow(QtWidgets.QWidget):
             pass
 
     def _maybe_update_welcome(self) -> None:
-        """功能版本（major.minor 变了）装上后第一次开弹一次；补丁版、首次安装、降级都不弹。"""
+        """版本一变就弹一次「燧镜又更新啦」，写的是这一版改了什么。
+
+        首次安装、装的比上次旧都不弹（没什么可说的）。
+        """
         prev = str(getattr(self.cfg, "last_seen_version", "") or "").strip()
         if not prev:
             self._remember_version()  # 第一次装：只记下，不弹
             return
         a, b = self._ver_pair(prev), self._ver_pair(APP_VERSION)
-        if a == b or (a[0], a[1]) == (b[0], b[1]) or a > b:
+        if a == b or a > b:
             self._remember_version()
             return
         try:
@@ -19601,6 +21072,17 @@ class MainWindow(QtWidgets.QWidget):
         self.audio_osd.show_device(name)
         self.refresh_audio_tray()
         self._rebind_music_output()
+        self._sync_eq_state()
+
+    def _sync_eq_state(self) -> None:
+        """刚换过输出设备：等系统把默认设备改完，再让均衡器卡换成新设备那套曲线。
+
+        配置是分设备写的，APO 自己会挑对段；这里只是把界面上的显示跟上。
+        """
+        card = getattr(self, "eq_card", None)
+        if card is None:
+            return
+        QTimer.singleShot(260, card.refresh)
 
     def _rebind_music_output(self) -> None:
         """刚换过系统输出设备：让正在播的音乐也跟着换过去。
@@ -20882,6 +22364,10 @@ def run(show_panel: bool = True) -> int:
     # 提权重启后把刚才没做完的事接着做完（点「限制 ACE 扫盘」→UAC→在这里压）
     if "--ace-apply" in sys.argv:
         QTimer.singleShot(1500, lambda: win.ace_apply())
+
+    # 同上：点「一键装好」→ UAC → 提权实例在这里跑完装 + 挂载
+    if "--apo-setup" in sys.argv:
+        QTimer.singleShot(1800, lambda: win.eq_card.setup_now())
 
     return app.exec()
 
