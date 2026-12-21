@@ -130,7 +130,8 @@ if ART.is_file():
         cfg.art_file = str(other)
         win._sync_tool_backdrops()
         bad = [(n, bd._key) for n, o in SYNC_LIST
-               for bd in (getattr(o, "backdrop"),) if str(other) not in str(bd._key)]
+               for bd in (getattr(o, "backdrop"),)
+               if not (bd._key and bd._key[0] == str(other))]
         check("换图后工具窗口跟着换", not bad, str(bad)[:300])
 
 print()
