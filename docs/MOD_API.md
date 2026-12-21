@@ -18,7 +18,7 @@
 
 三条硬规则：
 
-1. **包里原则上不放 exe**。确实要随包带的，只能放 `assets\bin\`（单个文件超过 60MB 会告警），并且 manifest 必须申请 `shell` 权限，让用户装之前看得到「启动外部程序」。整包包装现成程序的，走 `kind=external`。
+1. **包里原则上不放 exe**。确实要随包带的，只能放 `assets\`（单个文件超过 60MB 会告警），`.exe / .bat / .cmd` 必须在 manifest 里申请 `shell` 权限，让用户装之前看得到「启动外部程序」；`.dll` 不要求 `shell`，VST2 插件是宿主自己加载的。整包包装现成程序的，走 `kind=external`。
 2. **manifest 必须在包的最外层**。如果压成了 `我的模组/manifest.json`，安装器会自动往下找一层，但别依赖这个。
 3. **文件编码统一 UTF-8**（manifest 允许带 BOM）。
 
@@ -239,6 +239,60 @@ code, out, err = host.shell.capture([r"C:\xxx\ffmpeg.exe", "-version"], 10)
 - `capture(args, timeout=30)` 会等程序跑完，返回 `(返回码, 标准输出, 标准错误)`。返回码 `>= 0` 是程序自己的；`-1` 是超时被掐；`-2` 是根本没起来。适合探测类、跑一次就要知道结果的活。
 - `capture` 是**同步**的，会占住调用线程。几十秒以上的长任务别用它——那种要能随时中止，模组自己管进程更合适（权限照样申请 `shell`，用户装之前看得见）。
 
+### 音频处理（权限 `audio.eq`）
+
+把处理叠加到系统级的 Equalizer APO 上。**只声明，不写文件** —— 模组不碰注册表，也不碰 `flint.txt`。谁整份重写，别人的段和用户自己的主曲线就全没了，所以这条通道由宿主合成一份再落盘。
+
+```python
+host.eq.available()                          # 本机装没装 Equalizer APO
+host.eq.current_device()                     # 当前默认输出设备名，如「头戴式耳机 (HyperX ...)」
+host.eq.mounted(device="")                   # 这台设备有没有真挂上 APO；空 = 当前默认设备
+host.eq.claim("bass", bands, device="")      # 声明十段曲线，device 空 = 所有设备都叠
+host.eq.release("bass")                      # 撤掉这一条
+host.eq.is_active("bass")                    # 这一条现在还在不在
+host.eq.release_all()                        # 撤掉本模组全部曲线声明，返回撤掉几条
+```
+
+`bands` 是十个增益（dB），频点固定为 `32 / 64 / 125 / 250 / 500 / 1000 / 2000 / 4000 / 8000 / 16000` Hz，每段钳在 ±18 dB。同一个 `key` 反复 `claim` 是覆盖不是叠加，定时刷新不用担心越叠越多。
+
+**`available()` 只说明装没装，`mounted()` 才说明有没有生效。** 装了但当前设备没挂，`claim` 成功也没有任何声音变化 —— 这时候该提示用户去点卡片上的「挂上这台」，而不是让他反复开关。
+
+#### VST2 插件
+
+十段曲线是静态的，做不了跟内容相关的处理（风噪、齿音这类要看信号本身）。这类需求走插件通道，权限同样是 `audio.eq`：
+
+```python
+host.eq.plugin_dir()                                      # 宿主托管的插件目录（str，保证已存在）
+ok, why = host.eq.plugin_claim("windcut", dll, device="")  # 挂一个 VST2 插件
+host.eq.plugin_release("windcut")
+host.eq.plugin_active("windcut")
+host.eq.plugin_release_all()
+```
+
+`dll` 可以直接给自己包里的原件绝对路径，例如 `str(host.paths.assets / "windcut_vst.dll")`。宿主负责校验、复制进托管目录、生产配置里那行绝对路径 —— **模组不做任何文件操作**。
+
+`plugin_claim` 返回 `(ok, 原因)` 而不是 bool，因为失败原因对用户有意义，要能原样显示：
+
+| 返回的 `why` | 什么时候 |
+|---|---|
+| `插件文件不存在：…` | 路径写错，或者包没带上 |
+| `插件文件是空的` / `不是 .dll 文件` | 文件坏了或后缀不对 |
+| `这是 32 位插件，APO 是 64 位进程，加载不了` | 拿成了 32 位构建 |
+| `没有 VSTPluginMain / main 导出，不是 VST2 插件` | 是 VST3，或者根本不是插件 |
+| `本机没装 Equalizer APO` | 用户没装，先让他一键装好 |
+| `这台输出设备还没挂上 APO，插件不会生效` | 装了没挂，让用户点「挂上这台」 |
+
+前置检查顺序是 `available()` → `mounted(device)` → 文件校验，任一步不过就不写配置。
+
+几条实话：
+
+- 宿主 EQ 卡片上**没有 VST 开关**，插件开没开由模组自己的面板管；卡片状态行只会显示 `eq_bus.summary()` 那句「模组 xxx 正在叠加」
+- 插件落在 `%LOCALAPPDATA%\FlintMirror\VSTPlugins`，文件名加 `<模组 id>_` 前缀避免撞名。不用 APO 自己在 `Program Files` 下的 `VSTPlugins` —— 那个目录对 `BUILTIN\Users` 只有 `(I)(RX)`，标准权限一个 dll 都写不进去
+- 宿主只读 PE 头判断架构（`Machine` 必须 `0x8664`）和导出名，**不会**把插件加载进自己的进程去试。所以「claim 成功」不等于「插件一定能正常工作」，插件自身的问题要在插件里解决
+- 生成的配置行是 `Plugin: VST "<绝对路径>"`，排在所有 `GraphicEQ` 之后。文件不在了宿主只写一行注释，不会留下指向不存在文件的 `Plugin` 行 —— APO 拿到那种行会旁路整段配置，声音全没还看不出哪行惹的
+- `Preamp` 只按 `GraphicEQ` 的合成峰值算，**不为插件预留余量**。插件自己带增益的，自己压
+- 模组停用/卸载时宿主会调 `release_all()` 和 `plugin_release_all()`，配置里不留残行；模组自己也该在 `on_disable` 里主动清一次
+
 ---
 
 ## 5. 权限清单
@@ -252,6 +306,7 @@ code, out, err = host.shell.capture([r"C:\xxx\ffmpeg.exe", "-version"], 10)
 | `events` | 收发事件 | `on/emit` 抛错 |
 | `schedule` | 定时任务 | `every` 抛错 |
 | `fs.data` | 声明"我要往 data_dir 写文件"。**没有对应的 host API**，拿到 `host.paths.data_dir` 后用普通 `open()` 写 | 不申请也能写，但审核时看不到你在用 |
+| `audio.eq` | 往系统 EQ 上叠曲线，或挂 VST2 插件（`host.eq` 全部方法） | `claim` / `plugin_claim` 等一律抛错 |
 
 **原则：只申请你真用到的。** 安装时会把权限列在模组卡片上，用户看得见。
 
@@ -274,12 +329,13 @@ code, out, err = host.shell.capture([r"C:\xxx\ffmpeg.exe", "-version"], 10)
 ### 三条硬规矩
 
 1. **包内的 .exe / .dll / .bat 只能放在 `assets/` 下**，塞在包根会跟入口文件混在一起，也不允许。
-2. **带了可执行程序就必须申请 `shell` 权限**。没申请，`host.shell` 调不动；而且用户装之前看不到"这包会跑外部程序"这句提醒。
-3. 安装前宿主会把包里的可执行文件逐个列给用户看。单个程序超过 60 MB 会提示包变大，能裁就裁（ffmpeg 的 essentials 版就比 full 版小得多）。
+2. **带了 .exe / .bat / .cmd 就必须申请 `shell` 权限**。没申请，`host.shell` 调不动；而且用户装之前看不到"这包会跑外部程序"这句提醒。
+3. **`.dll` 不要求 `shell`**：交给 `host.eq.plugin_claim` 的 VST2 插件是宿主自己加载的，你用 `ctypes` 加载的原生库也不走 `host.shell`。位置规矩照样要守。
+4. 安装前宿主会把包里的可执行文件逐个列给用户看。单个程序超过 60 MB 会提示包变大，能裁就裁（ffmpeg 的 essentials 版就比 full 版小得多）。
 
 ### 打包时要知道的
 
-- `tool/mod_test.py` 会检查上面两条（位置 + 权限），不合规直接判不合格。
+- `tool/mod_test.py` 会检查位置和权限（`.exe/.bat/.cmd` 查 `shell`，`.dll` 只查位置），不合规直接判不合格。
 - `.sjmod` 是 zip，纯 Python 包别带 `__pycache__`、`.pyc`，体积能小一半。
 - 依赖只在**用到时**才 import（放函数里），别写顶层 —— 顶层 import 失败会让整个模组加载不起来，宿主只能看到一句 `ImportError`。
 - **标准库也不一定收全**。宿主是 PyInstaller 打的，只收静态分析看得到的模块；你的包是运行时才挂进 `sys.path` 的动态代码，宿主分析不到。踩过两个：`sqlite3`（yt-dlp 读浏览器 cookie 用）、`html.parser` + `_markupbase`（yt-dlp 解析页面用）。前者的 `_sqlite3.pyd` 从 v1.10.3 起随宿主补收；后者两个宿主也补收了，但**你自己带纯 Python 依赖时，把这类标准库模块一起放进 `assets/pylibs` 最稳** —— 放个 `html/` 目录和 `_markupbase.py`，`assets/pylibs` 在 `sys.path` 最前，优先级高于宿主，宿主漏了也能用。
