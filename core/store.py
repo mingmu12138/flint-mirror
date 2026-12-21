@@ -632,10 +632,22 @@ class Config:
         # 音频输出切换：两个槽位存设备 id（Distributed: 用户自己选，不写死名字）
         self.audio_a: str = ""
         self.audio_b: str = ""
+        # EQ：借 Equalizer APO 做系统级曲线校正。按设备名各存一套 10 段增益，
+        # 切换播放设备时 APO 自己挑对应那段，燧镜只需刷新显示。
+        # eq_profiles = {设备名: {"bands": [10 个 float], "enabled": bool, "model": str, "preset": str}}
+        self.eq_profiles: Dict[str, dict] = {}
+        # 自己存下来的曲线预设（全局共用，不分设备）：[{"name": str, "bands": [10 个 float]}]
+        self.eq_presets: List[dict] = []
+        # 是否已把 APO 的 config.txt 收编成只有一行 Include: flint.txt
+        self.eq_ready: bool = False
         # 是否在任务栏单独放一个小喇叭图标（关掉就只从主托盘菜单 / 热键切）
         self.audio_tray_icon: bool = True
         # 音乐播放器音量（0.0 ~ 1.0）：上次拖到哪，下次开程序还是哪
         self.music_volume: float = 0.7
+        # 独占：关 / 以音乐软件为主 / 以燧镜为主；网易云自动接管
+        self.music_exclusive: bool = False
+        self.music_exclusive_mode: str = "app"
+        self.netease_auto: bool = True
         # 手机投屏：上次投的那台（serial 或无线地址），以及无线那台的 mDNS 名字
         # （无线调试的端口每次重开都会变，只有 mDNS 名字是稳定的）
         self.cast_serial: str = ""
@@ -725,6 +737,69 @@ class Config:
         self.pages_hidden: List[str] = []
         self.load()
 
+    # ---------- EQ 数据整理 ----------
+    @staticmethod
+    def _clean_eq_profiles(raw) -> Dict[str, dict]:
+        """把磁盘上的 eq_profiles 收拾干净：只留 10 段增益 + 开关 + 型号名。
+
+        脏数据退回默认值。宁可丢一条曲线，也不让面板因为一个坏字段崩掉。
+        """
+        out: Dict[str, dict] = {}
+        if not isinstance(raw, dict):
+            return out
+        for name, prof in raw.items():
+            key = str(name or "").strip()
+            if not key or not isinstance(prof, dict):
+                continue
+            vals: List[float] = []
+            bands = prof.get("bands")
+            if isinstance(bands, (list, tuple)):
+                for v in list(bands)[:10]:
+                    try:
+                        f = float(v)
+                    except (TypeError, ValueError):
+                        f = 0.0
+                    vals.append(max(-24.0, min(24.0, f)))
+            while len(vals) < 10:
+                vals.append(0.0)
+            out[key] = {
+                "bands": vals,
+                "enabled": bool(prof.get("enabled", True)),
+                "model": str(prof.get("model", "") or "").strip()[:64],
+                "preset": str(prof.get("preset", "") or "").strip()[:24],
+            }
+        return out
+
+    @staticmethod
+    def _clean_eq_presets(raw) -> List[dict]:
+        """自定义预设：一条名字 + 10 段增益，同名只留最后一条。
+
+        上限 40 条，再多下拉就没法看了；超出时丢最早的。
+        """
+        items: List[dict] = []
+        if not isinstance(raw, (list, tuple)):
+            return items
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name", "") or "").strip()[:24]
+            if not name:
+                continue
+            vals: List[float] = []
+            bands = item.get("bands")
+            if isinstance(bands, (list, tuple)):
+                for v in list(bands)[:10]:
+                    try:
+                        f = float(v)
+                    except (TypeError, ValueError):
+                        f = 0.0
+                    vals.append(max(-24.0, min(24.0, f)))
+            while len(vals) < 10:
+                vals.append(0.0)
+            items = [it for it in items if it["name"] != name]
+            items.append({"name": name, "bands": vals})
+        return items[-40:]
+
     # ---------- 读写 ----------
     def load(self) -> None:
         path = config_path()
@@ -790,6 +865,13 @@ class Config:
         except (TypeError, ValueError):
             mv = 0.7
         self.music_volume = max(0.0, min(1.0, mv))
+        # 一个开关：正在放的这个出声时，把别的一起在放的按暂停
+        self.music_exclusive = bool(raw.get("music_exclusive", False))
+        # 独占以谁为主：app = 音乐软件之间互抢（燧镜不参与），flint = 燧镜放歌时才抢
+        mode = str(raw.get("music_exclusive_mode", "app") or "app").strip().lower()
+        self.music_exclusive_mode = mode if mode in ("app", "flint") else "app"
+        # 检测到网易云在放歌就自己接管一次，不用手点
+        self.netease_auto = bool(raw.get("netease_auto", True))
         self.gm_plan = str(raw.get("gm_plan", "") or "").strip()[:64]
         gres = raw.get("gm_res") or []
         if isinstance(gres, (list, tuple)) and len(gres) >= 2:
@@ -819,6 +901,9 @@ class Config:
         self.license = str(raw.get("license", "") or "").strip()[:24]
         self.audio_a = str(raw.get("audio_a", "") or "").strip()
         self.audio_b = str(raw.get("audio_b", "") or "").strip()
+        self.eq_profiles = self._clean_eq_profiles(raw.get("eq_profiles"))
+        self.eq_presets = self._clean_eq_presets(raw.get("eq_presets"))
+        self.eq_ready = bool(raw.get("eq_ready", False))
         self.ping_host = str(raw.get("ping_host", "") or "").strip()
         self.close_to_tray = bool(raw.get("close_to_tray", True))
         self.clip_enabled = bool(raw.get("clip_enabled", True))
@@ -1120,8 +1205,14 @@ class Config:
             "media_dir": self.media_dir,
             "audio_a": self.audio_a,
             "audio_b": self.audio_b,
+            "eq_profiles": dict(getattr(self, "eq_profiles", {}) or {}),
+            "eq_presets": list(getattr(self, "eq_presets", []) or []),
+            "eq_ready": bool(getattr(self, "eq_ready", False)),
             "audio_tray_icon": self.audio_tray_icon,
             "music_volume": round(float(getattr(self, "music_volume", 0.7)), 4),
+            "music_exclusive": bool(getattr(self, "music_exclusive", False)),
+            "music_exclusive_mode": str(getattr(self, "music_exclusive_mode", "app") or "app"),
+            "netease_auto": bool(getattr(self, "netease_auto", True)),
             "gm_plan": getattr(self, "gm_plan", ""),
             "gm_res": list(getattr(self, "gm_res", []) or []),
             "gm_opts": dict(getattr(self, "gm_opts", {}) or {}),
