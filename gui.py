@@ -11003,11 +11003,17 @@ class ClipDialog(QtWidgets.QDialog):
     def _open_app_dir(self) -> None:
         """「获取 App」：打开手机版 apk 所在的文件夹，并选中那个文件。"""
         base = app_dir()
-        cands = sorted(Path(base).glob("燧镜手机版_*.apk"))
+        cands = list(Path(base).glob("燧镜手机版_*.apk"))
         if not cands:
-            cands = sorted(Path(base).glob("*.apk"))
+            cands = list(Path(base).glob("*.apk"))
+
+        def _ver(p: Path):
+            m = re.search(r"_v(\d+)\.(\d+)\.(\d+)\.apk$", p.name)
+            return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
         if cands:
-            apk = cands[-1]
+            # 不能按名字排：字符串序里 v1.0.9 在 v1.0.16 之后，会挑到老包
+            apk = max(cands, key=_ver)
             try:
                 subprocess.Popen(["explorer", "/select,", str(apk)])
                 return
