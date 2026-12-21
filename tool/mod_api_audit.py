@@ -118,7 +118,10 @@ def main() -> int:
     print("=" * 60)
     print("三、权限名对齐")
     print("=" * 60)
-    doc_perms = set(re.findall(r"\| `(notify|ui\.page|hotkey|shell|events|schedule|fs\.data)` \|", doc))
+    # 只认「5. 权限清单」那张表里的行，否则 manifest 字段表的 `id` `name` 会被当成权限名
+    sec = re.search(r"## 5\. 权限清单(.*?)(?=\n## |\Z)", doc, re.S)
+    perm_sec = sec.group(1) if sec else doc
+    doc_perms = set(re.findall(r"^\|\s*`([a-z][a-z.]*)`\s*\|", perm_sec, re.M))
     print("  代码 KNOWN_PERMISSIONS：" + ("、".join(code_perms) or "未解析到"))
     print("  文档权限表：        " + ("、".join(sorted(doc_perms)) or "未解析到"))
     only_code = set(code_perms) - doc_perms
