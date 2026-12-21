@@ -44,6 +44,13 @@ BUILTIN_PAGES = [
     ("MC 指令台", "mc", "快捷指令 · NBT 生成 · 区域填充 · 键鼠模拟"),
 ]
 
+# 随包的本地网页：解压即用，不联网，也不指着用户桌面那一份
+# (显示名, 相对路径, 说明)
+BUNDLED_FILES = [
+    ("三角洲改枪码仓库", f"{BUNDLED_DIR}/delta_gun/三角洲改枪码仓库.html",
+     "改枪码 · 灵敏度 · 2048 小游戏"),
+]
+
 CONFIG_NAME = "config.json"
 KIND_EXE = "exe"
 KIND_HTML = "html"
@@ -710,8 +717,8 @@ class Config:
         self.theme: str = "cyber"
         # 窗口外观：classic = 系统标题栏；glass = 无边框毛玻璃（自绘标题栏）
         self.window_mode: str = "classic"
-        # 立绘：开关 + 图片文件名（存在程序目录的 art 文件夹里）
-        self.art_show: bool = False
+        # 壁纸：出厂就开着（用 assets 里自带那张），用户可以换或关
+        self.art_show: bool = True
         self.art_file: str = ""
         self.art_blur: int = 18
         # 作用显示器：空 = 主屏；填设备名（\\.\DISPLAY2）就只切那一块
@@ -992,7 +999,7 @@ class Config:
             self.pages_hidden = []
         mode = str(raw.get("window_mode") or "classic").strip().lower()
         self.window_mode = mode if mode in ("classic", "glass", "liquid") else "classic"
-        self.art_show = bool(raw.get("art_show", False))
+        self.art_show = bool(raw.get("art_show", True))
         self.art_file = str(raw.get("art_file") or "").strip()
         try:
             self.art_blur = max(0, min(60, int(raw.get("art_blur", 18))))
@@ -1173,6 +1180,41 @@ class Config:
                     note=note,
                 )
             )
+        # 随包的本地网页（三角洲改枪码仓库）：手上那条指着桌面旧副本的
+        # 先切到内置路径，一条都没有就补一条。同名文件就算同一条
+        for name, rel, note in BUNDLED_FILES:
+            builtin = app_dir() / rel
+            if not builtin.is_file():
+                continue
+            builtin_name = Path(rel).name
+            hit = False
+            for mod in self.mods:
+                if mod.kind not in (KIND_HTML, KIND_URL, KIND_REMOTE):
+                    continue
+                old = str(mod.path or "").replace("\\", "/")
+                if mod.name == name or Path(old).name == builtin_name:
+                    mod.path = rel
+                    mod.kind = KIND_HTML
+                    if not mod.name:
+                        mod.name = name
+                    if not mod.note:
+                        mod.note = note
+                    if not mod.group:
+                        mod.group = guess_group(mod.name, mod.kind, mod.path)
+                    hit = True
+                    break
+            if not hit:
+                self.mods.append(
+                    Mod(
+                        id=f"builtin-{Path(rel).parent.name}",
+                        name=name,
+                        path=rel,
+                        kind=KIND_HTML,
+                        note=note,
+                        group=guess_group(name, KIND_HTML, rel),
+                    )
+                )
+
         # 投屏挪回主页方块之后，模组里那张同款卡不再保留（升级过的用户也一起清）
         # 口琴搬成 .sjmod 模组之后同理：工具页那份摘掉，免得两个入口抢一个进程
         keep = []
