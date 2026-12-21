@@ -37,6 +37,8 @@ from core import (ace, artwork, audioout, apo, apo_setup, autoeq, eq_bus, automa
                     traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
                     mcwin, macro, hwreport, autoclick)
 from core import player as mplayer
+from core import artbg
+from core.artbg import ArtLayer
 from core.hotkey import (
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK, HotkeyManager,
     format_hotkey, key_name, parse_hotkey,
@@ -107,7 +109,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.17.0"
+APP_VERSION = "v1.17.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1667,6 +1669,27 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-21 · v1.17.1",
+        [
+            "新：三角洲改枪码仓库随包装了。网页本体在程序目录 bundled\\delta_gun 里，"
+            "装完就在工具页「游戏」组第一格，不联网也不用自己加；老配置里指着桌面那份的，"
+            "启动时自动切到内置这份，不会冒出两个入口",
+            "新：工具页那几个窗口铺上和主窗口同一张壁纸。鼠标连点、键鼠宏、显示器滤镜、"
+            "MC 指令台原来是各自的死底色，切过去像另一个软件；现在同一个文件、同一份 tint，"
+            "在设置里换图或关掉壁纸，开着的工具窗口跟着变，不留上一张",
+            "新：出厂自带一张壁纸（assets/wallpaper_default.jpg），装完打开就有底，"
+            "不用先去设置里挑；自己选过图就用自己的，想退回出厂那张把选择清掉即可",
+            "改：壁纸整体压暗一档。不透明度 0.70 → 0.50、与背景色混合的压暗 0.30 → 0.52，"
+            "四个工具窗口同步下调（连点 0.28、键鼠宏 0.32、滤镜与指令台 0.34），浅色图不再顶花正文",
+            "改：三角洲情报页不再整块实色。页签容器、表格、密码卡片、勾选框全改半透明，"
+            "它和主页住同一个窗口，主窗口的壁纸直接透上来",
+            "修：MC 指令台中间一大片看不见壁纸 —— 滚动区的 viewport 和页面各垫了一层窗口底色，"
+            "两层叠起来把图盖死了；现在两层透明，只留卡片自己那层",
+            "说明：壁纸的模糊只在毛玻璃 / 液态玻璃外观下生效，和主窗口同一套判据；"
+            "壁纸偏大时别把模糊拉太高，启动和切窗都会明显变慢",
+        ],
+    ),
     (
         "2026-12-21 · v1.17.0",
         [
@@ -3936,11 +3959,11 @@ class DeltaPage(QtWidgets.QWidget):
 
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setStyleSheet(
-            "QTabWidget::pane{border:1px solid #232a36;border-radius:10px;background:#0b0f15;}"
-            "QTabBar::tab{background:#151b24;color:#9aa4b4;padding:7px 16px;margin-right:4px;"
+            "QTabWidget::pane{border:1px solid #232a36;border-radius:10px;background:rgba(11,15,21,.72);}"
+            "QTabBar::tab{background:rgba(21,27,36,.72);color:#9aa4b4;padding:7px 16px;margin-right:4px;"
             "border:1px solid #232a36;border-bottom:none;"
             "border-top-left-radius:8px;border-top-right-radius:8px;font-size:12.5px;}"
-            "QTabBar::tab:selected{background:#0b0f15;color:#20ffe0;border-color:#1c4a43;}"
+            "QTabBar::tab:selected{background:rgba(11,15,21,.88);color:#20ffe0;border-color:#1c4a43;}"
         )
         self.pages = {}
         for key, title in (
@@ -4013,13 +4036,13 @@ class DeltaPage(QtWidgets.QWidget):
         t.horizontalHeader().setStretchLastSection(True)
         t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         t.setStyleSheet(
-            "QTableWidget{background:#0b0f15;border:1px solid #232a36;border-radius:8px;"
-            "alternate-background-color:#101620;color:#dbe3ee;}"
-            "QHeaderView::section{background:#151b24;color:#9aa4b4;border:none;"
+            "QTableWidget{background:rgba(11,15,21,.74);border:1px solid #232a36;border-radius:8px;"
+            "alternate-background-color:rgba(16,22,32,.40);color:#dbe3ee;}"
+            "QHeaderView::section{background:rgba(21,27,36,.74);color:#9aa4b4;border:none;"
             "padding:6px 8px;font-size:12px;}"
             "QTableWidget::item{padding:5px 8px;}"
-            "QTableWidget::item:selected{background:#1b2836;color:#eaf2ff;}"
-            "QTableWidget{selection-background-color:#1b2836;}"
+            "QTableWidget::item:selected{background:rgba(27,40,54,.88);color:#eaf2ff;}"
+            "QTableWidget{selection-background-color:rgba(27,40,54,.88);}"
         )
         if widths:
             for i, w in enumerate(widths):
@@ -4075,7 +4098,7 @@ class DeltaPage(QtWidgets.QWidget):
         auto.setStyleSheet(
             "QCheckBox{color:#9aa4b4;font-size:12.5px;}"
             "QCheckBox::indicator{width:14px;height:14px;border:1px solid #2c3543;"
-            "border-radius:4px;background:#151b24;}"
+            "border-radius:4px;background:rgba(21,27,36,.72);}"
             "QCheckBox::indicator:hover{border-color:#20ffe0;}"
             "QCheckBox::indicator:checked{background:#17c8a8;border-color:#17c8a8;}"
         )
@@ -4103,9 +4126,9 @@ class DeltaPage(QtWidgets.QWidget):
             btn.setMinimumHeight(74)
             btn.setToolTip(f"点击复制 {name} 的密码 {code}")
             btn.setStyleSheet(
-                "QPushButton{background:#121a24;border:1px solid #232a36;border-radius:10px;"
+                "QPushButton{background:rgba(18,26,36,.74);border:1px solid #232a36;border-radius:10px;"
                 "color:#f0f4fa;font-size:12.5px;text-align:center;}"
-                "QPushButton:hover{border-color:#20ffe0;background:#16222c;}"
+                "QPushButton:hover{border-color:#20ffe0;background:rgba(22,34,44,.86);}"
             )
             btn.clicked.connect(lambda _=False, n=name, c=code: self._copy_pwd(n, c))
             grid.addWidget(btn, i // 3, i % 3)
@@ -10104,12 +10127,14 @@ class AutoClickWindow(QtWidgets.QWidget):
         self.setWindowTitle("鼠标连点")
         self.setStyleSheet(
             qss()
-            + "\nQWidget#ClickWin { background: #171b22; border: 1px solid #2a3240; }"
+            + "\nQWidget#ClickWin { background: rgba(23,27,34,.74); border: 1px solid #2a3240; }"
         )
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setFixedSize(400, 206)
         self._drag = None
+        # 底纹：跟主窗口同一张壁纸，切过来不像另一个软件
+        self.backdrop = artbg.Backdrop(self, getattr(win, "cfg", None), opacity=0.28)
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(16, 10, 12, 12)
@@ -12400,8 +12425,12 @@ class MacroDialog(QtWidgets.QDialog):
         self.setMinimumSize(680, 470)
         self.resize(700, 500)
         self.setStyleSheet(
-            qss() + "\nQDialog { background: %s; }" % theme.current().colors.get("bg-page", "#0e1015")
+            qss()
+            + "\nQDialog { background: %s; }"
+            % _rgba(theme.current().colors.get("bg-page", "#0e1015"), 0.76)
         )
+        # 底纹：跟主窗口同一张壁纸，切过来不像另一个软件
+        self.backdrop = artbg.Backdrop(self, getattr(win, "cfg", None), opacity=0.32)
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 14)
@@ -15922,57 +15951,7 @@ class MusicPage(QtWidgets.QWidget):
             pass
 
 
-class ArtLayer(QtWidgets.QWidget):
-    """整窗铺满的壁纸层。
-
-    老老实实铺满整个矩形，圆角由窗口自己的 setMask 统一裁；
-    壁纸要是自己再裁一次，四角就会露出下面的底色，反而像没铺满。
-    不用 QLabel 是因为它的 1 位蒙版边缘是硬的，还会被分层窗口吃掉。
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(QtCore.Qt.WA_NoSystemBackground, True)
-        self._pm = None
-        self._radius = 0.0
-
-    # 接口跟 QLabel 对齐，外面照旧 setPixmap / clear / pixmap
-    def setPixmap(self, pm) -> None:  # noqa: N802
-        self._pm = pm
-        if pm is not None and not pm.isNull():
-            self.resize(pm.size())
-        self.update()
-
-    def pixmap(self):
-        return self._pm
-
-    def clear(self) -> None:
-        self._pm = None
-        self.update()
-
-    def set_radius(self, radius) -> None:
-        r = max(0.0, float(radius or 0))
-        if abs(r - self._radius) > 0.1:
-            self._radius = r
-            self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        if self._pm is None or self._pm.isNull():
-            return
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
-        if self._radius > 0.5:
-            path = QtGui.QPainterPath()
-            path.addRoundedRect(
-                QtCore.QRectF(0.0, 0.0, float(self.width()), float(self.height())),
-                self._radius,
-                self._radius,
-            )
-            p.setClipPath(path)
-        p.drawPixmap(self.rect(), self._pm)
-        p.end()
+# ArtLayer 在 core/artbg.py：主窗口和各工具窗口贴的是同一层，不维护两份
 
 
 class MainWindow(QtWidgets.QWidget):
@@ -18485,6 +18464,19 @@ class MainWindow(QtWidgets.QWidget):
             self._art_tinted = on
             self._sync_overrides()
         self._sync_art_mask()
+        self._sync_tool_backdrops()
+
+    def _sync_tool_backdrops(self) -> None:
+        """工具窗口开着的话跟着换底：换图、关壁纸都当场生效，别留着上一张。"""
+        for attr in ("click_win", "filter_win", "mc_win"):
+            win = getattr(self, attr, None)
+            bd = getattr(win, "backdrop", None) if win is not None else None
+            if bd is None:
+                continue
+            try:
+                bd.refresh()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("工具窗口壁纸没跟上（%s）：%s", attr, exc)
 
     # ---------- 游戏模式 ----------
     def _gm_powercfg(self, *args) -> Tuple[bool, str]:
