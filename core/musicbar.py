@@ -72,12 +72,13 @@ def _bar_icon(kind: str, size: int = 13, color: str = "#eaf6ff") -> QtGui.QIcon:
 class MusicBar(QtWidgets.QWidget):
     """屏幕上的那条音乐悬浮条。"""
 
-    def __init__(self, player, cfg) -> None:
+    def __init__(self, player, cfg, hub=None) -> None:
         super().__init__(
             None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         )
         self.player = player
         self.cfg = cfg
+        self.hub = hub
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setWindowTitle("燧镜 · 音乐条")
@@ -196,25 +197,50 @@ class MusicBar(QtWidgets.QWidget):
         self.hide()
 
     # --------------------------------------------------------- 跟随播放
+    def _snapshot(self) -> dict:
+        """中枢看全机正在出声的那一个；拿不到再退回内置播放器。"""
+        hub = getattr(self, "hub", None)
+        if hub is not None:
+            try:
+                a = hub.active() or {}
+            except Exception:  # noqa: BLE001
+                a = {}
+            if a.get("sid") and a.get("title"):
+                return {
+                    "name": a.get("title") or "",
+                    "artist": a.get("artist") or "",
+                    "playing": bool(a.get("playing")),
+                    "source": a.get("app") or "",
+                    "controllable": bool(a.get("controllable")),
+                }
+        p = self.player
+        if p is None:
+            return {}
+        try:
+            st = p.state()
+        except Exception:  # noqa: BLE001
+            return {}
+        track = st.get("track") or {}
+        if not track.get("name"):
+            return {}
+        return {
+            "name": track.get("name") or "",
+            "artist": track.get("artist") or "",
+            "playing": bool(st.get("playing")),
+            "source": "燧镜",
+            "controllable": True,
+        }
+
     def sync(self, *_a) -> None:
         if not bool(getattr(self.cfg, "bar_on", True)):
             self.hide()
             return
-        p = self.player
-        if p is None:
+        snap = self._snapshot()
+        if not snap:
             self.hide()
             return
-        try:
-            st = p.state()
-        except Exception:  # noqa: BLE001
-            self.hide()
-            return
-        track = st.get("track") or {}
-        name = track.get("name") or ""
-        if not name:
-            self.hide()
-            return
-        key = (name, track.get("artist") or "")
+        name = snap["name"]
+        key = (name, snap["artist"], snap["source"])
         if key != self._key:
             self._key = key
             self._dismissed = False
@@ -222,8 +248,12 @@ class MusicBar(QtWidgets.QWidget):
             self.hide()
             return
         self._title_full = name
+        self._source = snap["source"]
         self._fit_title()
-        playing = bool(st.get("playing"))
+        playing = snap["playing"]
+        ok = snap["controllable"]
+        for b in (self.btn_prev, self.btn_play, self.btn_next):
+            b.setEnabled(ok)
         self.btn_play.setIcon(_bar_icon("pause" if playing else "play"))
         self.btn_play.setToolTip("暂停" if playing else "播放")
         if not self.isVisible():
@@ -231,9 +261,10 @@ class MusicBar(QtWidgets.QWidget):
             self.show()
 
     def _fit_title(self) -> None:
-        """按当下宽度截歌名，尾巴加省略号；完整名字放 tooltip 里。"""
+        """按当下宽度截歌名，尾巴加省略号；完整名字 + 出自哪个播放器放 tooltip 里。"""
         full = self._title_full or "没在放歌"
-        self.tit.setToolTip(full)
+        src = getattr(self, "_source", "") or ""
+        self.tit.setToolTip(full + ("（%s）" % src if src else ""))
         w = max(20, self.tit.width() - 2)
         f = self.tit.font()
         f.setPixelSize(12)
@@ -379,17 +410,35 @@ class MusicBar(QtWidgets.QWidget):
         super().leaveEvent(event)
 
     # --------------------------------------------------------- 控制
+    def _act(self) -> dict:
+        hub = getattr(self, "hub", None)
+        if hub is None:
+            return {}
+        try:
+            return hub.active() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
     def _prev(self) -> None:
+        if self._act().get("sid"):
+            self.hub.prev()
+            return
         if self.player is not None and getattr(self.player, "queue", None):
             self.player.prev()
 
     def _toggle(self) -> None:
+        if self._act().get("sid"):
+            self.hub.toggle()
+            return
         p = self.player
         if p is None or not getattr(p, "queue", None):
             return
         p.toggle()
 
     def _next(self) -> None:
+        if self._act().get("sid"):
+            self.hub.next()
+            return
         if self.player is not None and getattr(self.player, "queue", None):
             self.player.next()
 
