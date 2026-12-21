@@ -150,9 +150,10 @@ def main() -> int:
     if "--restore" in args or "--toggle" in args:
         return local_command("restore" if "--restore" in args else "toggle")
 
-    # 2) 自检截图 / 强制主实例：直接进界面
+    # 2) 自检截图 / 强制主实例 / 提权重启后的收尾动作：直接进界面
     if ("--shot" in args or "--shot-settings" in args or "--main" in args
-            or "--rec-check" in args or "--replay-check" in args or "--audio-check" in args):
+            or "--rec-check" in args or "--replay-check" in args or "--audio-check" in args
+            or "--apo-setup" in args):
         return run_gui()
 
     # 3) 提权重启：直接回到面板（子进程会等父进程放锁，见 gui.run）
