@@ -1,5 +1,40 @@
 # 更新日志
 
+## v1.17.2（2026-12-21）
+
+### 改：手机端「电脑音乐」卡片接音乐中枢
+
+- 改：新增 `gui.py` 的 `MusicPage._push_lan_music()`，每秒把中枢当前源（`Hub.active()`）推给手机，不再只看内置播放器。电脑上用 QQ 音乐、酷狗、酷我、Spotify、foobar2000、PotPlayer、VLC、Media Player、浏览器网页放歌，手机卡片都显示歌名、歌手、进度；网易云走它自己的 DevTools 通道，同样算在内
+- 改：`MusicPage._on_lan_cmd()` 的三个键先打在当前源上 —— `hub.toggle()` / `hub.next()` / `hub.prev()` 不传 sid 就作用于 `_active_sid`。中枢没有当前源，或者那一源只能看不能按（`proc:` 峰值兜底），才退回内置播放器，行为与原来一致
+- 改：中枢没有正在放的源时退回内置播放器状态，暂停着也把歌名留在手机上；两边都没有才是「没在放歌」
+- 新增：`MusicPage._cover_url()`。SMTC 与内置播放器给的封面都是原始图片字节，手机在另一个进程里拿不到，缩到 160 像素转 data URL 再给；按「歌名|歌手」缓存 8 条，不每秒重压一遍
+- 说明：手机页面与接口仍在 `core/clipboard_lan.py` 里随 exe 走，APK 版本不动（1.0.16）
+- 自检：`_t_lanmusic.py` 19 项 —— 外部源显示与毫秒进度、封面 data URL 与同歌不重压、回落内置（含暂停态与封面原 URL）、两边都空、三个键的落点（外部源 / 退回内置 / 都没歌时只提示不误按）
+
+### 修：升级装新版时清掉旧手机端 apk
+
+- 修：`installer.nsi` 安装段在 `Call KillAll` 之后、`File /r /x config.json` 之前加了两行：`Delete "$INSTDIR\燧镜手机版_*.apk"` 与 `Delete "$INSTDIR\燧镜手机版.apk"`。apk 文件名带版本号，之前升级几次就在安装目录里堆几个，程序挑包时也可能摸到老的。卸载段本来就有通配删除
+- 修：`gui.py` 的 `_open_app_dir()` 不再用字符串排序取最后一个 —— `v1.0.9` 排在 `v1.0.16` 之后，会打开并选中老包。改成正则解析三段版本号后取最大
+- 自检：`_t_apkver.py` 四个用例，含老写法对照（`sorted()` 会选 `燧镜手机版_v1.0.9.apk`，期望 `v1.0.16`）
+
+### 改：源码镜像补上手机端
+
+- 改：`_gh_sync_v171.py` 白名单加 `_android/app`（`*.java` / `*.xml` / `*.png`），仓库里能直接看到手机端壳的源码；`jdk17.zip`、`plat35.zip`、`bt34.zip` 这类构建工具仍不入库
+
+### 修：外部播放器的识别与控制
+
+- 新增 `core/uia_press.py`：从客户端自己的窗口里用 UI 自动化找「暂停 / 播放 / 上一首 / 下一首」按钮并点击。酷狗 6.x 既不上报系统媒体会话，也不收系统媒体键（实测发 `VK_MEDIA_PLAY_PAUSE` 后峰值 0.010 不动），只有点它自己的按钮有效
+- 新增 `core/input_send.py` 的 `media_key()`：`VK_MEDIA_PLAY_PAUSE` / `NEXT_TRACK` / `PREV_TRACK` / `STOP`，走 `SendInput`。`_press_proc()` 的顺序是先摸按钮，摸不到再退系统媒体键
+- 修：`IUIAutomation` 对象不能跨线程复用。原来主线程建好、后台线程拿去按，`press()` 返回成功但按钮没动。改为类型库只生成一次、每个线程自己 `CreateObject`（`threading.local()`）
+- 修：原实现 `FindAll(TrueCondition)` 后逐个读 `CurrentName`，酷狗 115 个按钮跨进程要 8.55 秒。改成把「名字 = 目标」与「控件类型 = 按钮」组成 `PropertyCondition` 交给 UI 自动化服务端过滤，降到 1.56 秒；从桌面根枚举会全耗在任务栏，改为 `ElementFromHandle(主窗口)`
+- 修：酷我 9.6 的音频会话挂在伴生进程 `KwService.exe` 上，标题「歌名-歌手-酷我音乐」却在 `kwmusic.exe` 的窗口里。`_MUSIC_EXES` 只有 `kuwo`，与 `kwmusic` 对不上；标题用无空格短横线，只认「 - 」的解析拆不出歌手，整个源被跳过
+- 修：`_MUSIC_EXES` / `_APP_NAMES` 加 `kwmusic` 与 `kwservice`；`song_of()` 加无空格短横线三截标题解析（末段含「音乐」）；新增 `_WINDOW_ALIAS`，伴生进程取不到标题时去主进程窗口里借（`_exe_name()` 按 pid 查 exe 名）
+- 修：酷我同时挂 6 条窗口标题（`KwWPMGR` / `KwMessageQueueWnd` / `NotifyRelay` / `GDI+ Window (kwmusic.exe)` / `playtip` / 真标题），按「取最长」会选中 `GDI+ Window (kwmusic.exe)`，歌名歌手全丢。改为能拆出歌手的那条优先，`_TITLE_SKIP_PREFIX` 直接跳过这些内部窗口
+- 修：按钮名字按客户端版本、皮肤、语言各不相同（「暂停 (空格)」「播放/暂停」「Pause」），精确查询一条都命中不了。精确查询全落空时改按名字包含匹配兜底；命中过的真实名字记进 `_learned`，之后直接走精确查询。模糊匹配只认短名字，并躲开「播放列表」「播放全部」「收藏」「下载」这类同前缀的别的按钮
+- 修：缩在托盘里的客户端主窗口是隐藏的，`windows_of()` 原来只收可见窗口，这种就按不到。改为可见的排前面、隐藏的照样收（控件树在隐藏状态下仍然存在）
+- 说明：酷我界面是 CEF 自绘，UI 自动化在它窗口里取到 0 个元素，系统里也没有它的媒体会话，所以控制落在全局媒体键上。同时还有别的播放器在放时，一次按键可能把那个也切了；独占模式开着不受影响
+- 自检：`_t_mediakey.py` 16 项（含 proc 控制 0.001 秒返回）、`_t_kuwo.py` 10 项（含酷狗 `DIO、HOYO-MiX - 覆灭重生 Come Alive` 不被误拆）、`_t_cross.py` 31 项（几种标题格式、进程名大小写、按钮名变体与误中防护）
+
 ## v1.17.1（2026-12-21）
 
 ### 新增：三角洲改枪码仓库随包
