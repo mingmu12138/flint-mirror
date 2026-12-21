@@ -9,9 +9,10 @@
                  注入热键、UI 自动化全部读不到也按不动。但它是个 Chromium 应用，
                  只要带 ``--remote-debugging-port`` 启动，就能透过 DevTools 协议
                  在页面里点它自己的播放条按钮——窗口缩在托盘里也照样生效。
-* ``proc``    —— 音频峰值 + 窗口标题兜底。有些客户端（实测网易云 3.1.25）
+* ``proc``    —— 音频峰值 + 窗口标题兜底。有些客户端（实测网易云 3.1.25、酷狗）
                  不注册系统会话，那就靠「这个进程在出声吗」认出它，歌名从窗口
-                 标题「歌名 - 歌手」里拿。只能看，不能按。
+                 标题「歌名 - 歌手」里拿。按它走系统媒体键（``media_key``），
+                 由 Windows 交给当前在出声的那个播放器；进度条没有。
 * ``builtin`` —— 燧镜自己放歌时的那条，等同内置播放器上报。
 
 谁在出声谁就是当前源，判断依据是声卡上这个进程的峰值（`IAudioMeterInformation`），
@@ -75,6 +76,8 @@ _APP_NAMES = {
     "qqm": "QQ 音乐",
     "kugou": "酷狗音乐",
     "kuwo": "酷我音乐",
+    "kwmusic": "酷我音乐",
+    "kwservice": "酷我音乐",
     "spotify": "Spotify",
     "foobar": "foobar2000",
     "potplayer": "PotPlayer",
@@ -94,6 +97,12 @@ _TITLE_NOISE = {
 }
 
 # 这些窗口类是输入法/绘图层，标题里没信息
+# 客户端自己的内部辅助窗口，标题看着像歌名其实不是（酷我一次挂六条）
+_TITLE_SKIP_PREFIX = (
+    "GDI+ Window", "KwWPMGR", "KwMessageQueueWnd", "NotifyRelay", "playtip",
+    "KuwoWindowsMediaPlayerWnd",
+)
+
 _BAD_CLASSES = {
     "IME", "MSCTFIME UI", "Default IME", "GDI+ Window", "tooltips_class32",
     "SysShadow", "ForegroundStaging", "TaskListThumbnailWnd",
@@ -464,9 +473,42 @@ def friendly_app(app_id: str) -> str:
 
 # 这些进程本来就放音乐，标题里没有「歌名 - 歌手」也认它
 _MUSIC_EXES = (
-    "cloudmusic", "qqmusic", "kugou", "kuwo", "spotify", "foobar",
-    "potplayer", "vlc", "musicbee", "zunemusic", "aimp", "groove",
+    "cloudmusic", "qqmusic", "kugou", "kwmusic", "kwservice", "kuwo", "spotify",
+    "foobar", "potplayer", "vlc", "musicbee", "zunemusic", "aimp", "groove",
 )
+
+# 音频会话挂在伴生进程上、窗口标题留在主进程里的客户端：伴生 exe → 主 exe 片段
+# 酷我 9.6 就是这样：出声的是 KwService.exe，标题「歌名-歌手-酷我音乐」在 kwmusic.exe
+_WINDOW_ALIAS = {
+    "kwservice.exe": "kwmusic",
+    "kwservice": "kwmusic",
+}
+
+
+_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_K32.OpenProcess.argtypes = [_wt.DWORD, _wt.BOOL, _wt.DWORD]
+_K32.OpenProcess.restype = _wt.HANDLE
+_K32.QueryFullProcessImageNameW.argtypes = [
+    _wt.HANDLE, _wt.DWORD, _wt.LPWSTR, ctypes.POINTER(_wt.DWORD)]
+_K32.QueryFullProcessImageNameW.restype = _wt.BOOL
+_K32.CloseHandle.argtypes = [_wt.HANDLE]
+_K32.CloseHandle.restype = _wt.BOOL
+
+
+def _exe_name(pid: int) -> str:
+    """pid → 小写 exe 名（带扩展名）；拿不到就空串。"""
+    k32 = _K32
+    h = k32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520)
+        size = _wt.DWORD(520)
+        if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return ""
+        return buf.value.rsplit("\\", 1)[-1].lower()
+    finally:
+        k32.CloseHandle(h)
 
 
 def _exe_stems(app_id: str) -> List[str]:
@@ -548,6 +590,8 @@ class _Windows:
             text = (buf.value or "").strip()
             if not text or text in _TITLE_NOISE:
                 return True
+            if text.startswith(_TITLE_SKIP_PREFIX):
+                return True
             if "Default IME" in text or "MSCTFIME" in text:
                 return True
             pid = _wt.DWORD()
@@ -562,25 +606,103 @@ class _Windows:
         self._titles = got
         return got
 
+    def _alias_texts(self, pid: int) -> List[str]:
+        """伴生进程拿不到标题时，去主进程的窗口里借（酷我 KwService → kwmusic）。"""
+        target = _WINDOW_ALIAS.get(_exe_name(pid))
+        if not target:
+            return []
+        out: List[str] = []
+        for pid2, ts in self.by_pid().items():
+            if pid2 == pid or not ts:
+                continue
+            if target in _exe_name(pid2):
+                out.extend(ts)
+        return out
+
     def song_of(self, pid: int):
-        """从窗口标题里挑「歌名 - 歌手」那条。"""
+        """从窗口标题里挑「歌名 - 歌手」那条。
+
+        能拆出歌手的那条优先于只是「看着像标题」的那条：酷我同时挂着
+        「KwWPMGR」「GDI+ Window (kwmusic.exe)」「偏爱-张芸京-酷我音乐」几条，
+        只按长度挑会挑到中间那串，歌名和歌手全丢。
+        """
         best = None
-        for text in self.by_pid().get(pid, []):
+        best_key = (-1, -1)
+        texts = list(self.by_pid().get(pid, []))
+        alias = self._alias_texts(pid)
+        if alias:
+            texts.extend(alias)
+        for text in texts:
             if " - " in text:
                 left, right = text.rsplit(" - ", 1)
                 left, right = left.strip(), right.strip()
-                if left and len(left) <= 90:
-                    cand = (left, right)
-                    if best is None or len(left) > len(best[0]):
-                        best = cand
-            elif best is None and 0 < len(text) <= 90:
-                best = (text, "")
+                if not left or len(left) > 90:
+                    continue
+                cand = (left, right)
+            else:
+                cand = self._tight_title(text)
+                if cand is None and 0 < len(text) <= 90:
+                    cand = (text, "")
+            if not cand:
+                continue
+            key = (1 if cand[1] else 0, len(cand[0]))
+            if key > best_key:
+                best, best_key = cand, key
         return best
+
+    @staticmethod
+    def _tight_title(text: str):
+        """「偏爱-张芸京-酷我音乐」→（偏爱, 张芸京）。
+
+        酷我这类标题三截之间不带空格，只认末尾是客户端名（含「音乐」）的形状，
+        别的标题照旧整条当歌名，不乱拆。
+        """
+        if "-" not in text:
+            return None
+        parts = [p.strip() for p in text.split("-")]
+        if len(parts) < 3 or "音乐" not in parts[-1]:
+            return None
+        name = parts[0]
+        if not name or len(name) > 90:
+            return None
+        return (name, parts[1])
 
 
 # --------------------------------------------------------------------------- #
 # 音频峰值：判断「谁在出声」
 # --------------------------------------------------------------------------- #
+def _warm_uia() -> None:
+    """后台把 UIA 通道先热起来，别让用户第一次按键等好几秒。"""
+    try:
+        from . import uia_press
+
+        uia_press.warm()
+    except Exception:  # noqa: BLE001
+        log.debug("预热 UIA 失败", exc_info=True)
+
+
+def _press_proc(pid: int, action: str) -> None:
+    """按那种「不告诉系统、也不理媒体键」的客户端。
+
+    先摸它窗口上那颗按钮（酷狗实测只有这条路有效），摸不到再退系统媒体键。
+    """
+    if action not in ("toggle", "play", "pause", "next", "prev"):
+        return
+    try:
+        from . import uia_press
+
+        if uia_press.press(pid, action):
+            return
+    except Exception:  # noqa: BLE001
+        log.debug("UIA 按按钮没走通", exc_info=True)
+    try:
+        from .input_send import media_key
+
+        media_key(action)
+    except Exception:  # noqa: BLE001
+        log.debug("系统媒体键也没发出去", exc_info=True)
+
+
 def _peaks() -> List[tuple]:
     """[(pid, 进程名, 峰值)]，只列有声的会话。"""
     if not HAVE_AUDIO:
@@ -676,6 +798,9 @@ class Hub(QtCore.QObject):
         self._t_cdp.start()
         self._t_merge = threading.Thread(target=self._run_merge, name="hub-merge", daemon=True)
         self._t_merge.start()
+        # 预热按按钮那条通道：第一次要用 UIAutomationCore 生成类型库，几秒钟，
+        # 放在后台做完，用户第一次点手机上的键就不用等
+        threading.Thread(target=_warm_uia, name="hub-uia", daemon=True).start()
 
     def stop(self) -> None:
         self._stop = True
@@ -1073,6 +1198,12 @@ class Hub(QtCore.QObject):
             src["pid"] = pid
             src["peak"] = peak
             src["playing"] = peak > 0.002
+            # 系统媒体键能按到它：播放暂停 / 上一首 / 下一首，进度条没有
+            src["controllable"] = True
+            src["can_play"] = True
+            src["can_next"] = True
+            src["can_prev"] = True
+            src["can_seek"] = False
             if song:
                 src["title"], src["artist"] = song
             proc_srcs.append(src)
@@ -1239,7 +1370,14 @@ class Hub(QtCore.QObject):
         if sid.startswith("netease:"):
             return self._netease_act(action)
         if sid.startswith("proc:"):
-            return False  # 兜底源只能看
+            # 兜底源：这类客户端不往系统上报会话，也不理系统媒体键（实测酷狗两者都不行），
+            # 只能摸到它窗口上那颗按钮去按。UIA 走后台线程，别把界面卡住。
+            try:
+                pid = int(sid.split(":", 1)[1])
+            except Exception:  # noqa: BLE001
+                return False
+            threading.Thread(target=_press_proc, args=(pid, action), daemon=True).start()
+            return True
         loop = self._loop
         if loop is None or loop.is_closed():
             return False
