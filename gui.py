@@ -109,7 +109,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.17.1"
+APP_VERSION = "v1.17.2"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1669,6 +1669,35 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-21 · v1.17.2",
+        [
+            "改：手机端那张「电脑音乐」卡片现在跟着电脑走。原来只认燧镜自己的内置播放器，"
+            "电脑上用 QQ 音乐、网易云、Spotify 放歌，手机上一直显示「没在放歌」，按键也没反应；"
+            "现在每秒问一次音乐中枢，谁在出声就显示谁，歌名、歌手、进度、封面都有",
+            "改：手机上那三个键也按在出声的那个播放器上。中枢没有当前源，"
+            "或者那一源只能看不能按，才退回内置播放器，和原来的行为一致；"
+            "两边都没有歌时才提示先在电脑上点一首",
+            "修：升级到新版时，安装目录里旧版本的手机端 apk 会被清掉，不再几个版本堆在一起",
+            "修：工具页「打开手机端目录」按版本号数字挑最新的 apk。之前是字符串排序，"
+            "v1.0.9 会排在 v1.0.16 后面，于是选中并打开了老包",
+            "说明：GitHub 上的源码镜像补上了手机端壳（_android/app），"
+            "打包用的 jdk、platform 压缩包仍不入库",
+            "修：酷狗这类不给系统上报媒体会话的客户端，三个键原来按不动。"
+            "现在用 UI 自动化找它自己界面上的暂停/播放/上一首/下一首按钮去点，"
+            "摸不到按钮才退系统媒体键；第一次按键不用等，启动时已在后台把通道热起来",
+            "修：酷我认不出来。它出声的是伴生进程 KwService.exe，标题在 kwmusic.exe 的窗口里，"
+            "标题还是不带空格的「歌名-歌手-酷我音乐」，并且额外挂着 KwWPMGR、GDI+ Window 这些"
+            "内部窗口标题干扰挑歌名。现在两处拼起来认、按末段是否含「音乐」切三段、"
+            "能拆出歌手的那条优先",
+            "说明：酷我界面是自绘的，读不到里面的按钮，按键落在系统媒体键上，"
+            "同时还有别的播放器在放时可能一起被切；独占模式开着不受影响",
+            "修：换台电脑也能用。按钮名字按版本、皮肤、语言各不一样，"
+            "「暂停」「暂停 (空格)」「播放/暂停」「Pause」都在候选里，"
+            "都对不上就按名字包含找，找到过的真名字会记住；"
+            "客户端缩在托盘里也照样能按，隐藏窗口的控件树是活的",
+        ],
+    ),
     (
         "2026-12-21 · v1.17.1",
         [
@@ -15441,6 +15470,7 @@ class MusicPage(QtWidgets.QWidget):
             self.player.changed.connect(self._on_change)
             self.player.track_changed.connect(self._on_track)
             self.player.failed.connect(lambda m: self.win.toast(m, False))
+        self._cover_cache = {}
         lan = getattr(getattr(self.win, "tools_card", None), "lan", None)
         if lan is not None:
             try:
@@ -15448,6 +15478,12 @@ class MusicPage(QtWidgets.QWidget):
             except Exception:  # noqa: BLE001
                 pass
         self._on_change()
+        # 电脑上出声的不一定是燧镜自己。每秒问一次音乐中枢，把「此刻谁在放什么」
+        # 推给手机，手机上那张「电脑音乐」卡片才跟着电脑走。
+        self._lan_timer = QTimer(self)
+        self._lan_timer.setInterval(1000)
+        self._lan_timer.timeout.connect(self._push_lan_music)
+        self._lan_timer.start()
 
     # ---------- 平台 ----------
     def cur(self):
@@ -15872,6 +15908,91 @@ class MusicPage(QtWidgets.QWidget):
         if pm is not None:
             self.cover.setPixmap(pm)
 
+    def _lan(self):
+        return getattr(getattr(self.win, "tools_card", None), "lan", None)
+
+    def _cover_url(self, raw, title: str, artist: str) -> str:
+        """中枢手里的封面是原始图片字节，手机在另一个进程里拿不到。
+
+        缩到 160 像素转成 data URL 再给，同名同歌手的结果缓存住，免得每秒重压一遍。
+        """
+        if isinstance(raw, str):
+            return raw
+        if not raw:
+            return ""
+        key = "%s|%s" % (title or "", artist or "")
+        got = self._cover_cache.get(key)
+        if got is not None:
+            return got
+        out = ""
+        try:
+            import base64
+            from io import BytesIO
+            from PIL import Image
+            im = Image.open(BytesIO(raw)).convert("RGB")
+            im.thumbnail((160, 160))
+            buf = BytesIO()
+            im.save(buf, "JPEG", quality=82)
+            out = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:  # noqa: BLE001
+            logging.debug("封面转 data URL 失败", exc_info=True)
+        if len(self._cover_cache) > 8:
+            self._cover_cache.clear()
+        self._cover_cache[key] = out
+        return out
+
+    def _push_lan_music(self) -> None:
+        """把「电脑此刻在放什么」推给手机。
+
+        先问音乐中枢：电脑上用 QQ 音乐、网易云、Spotify 之类放歌时，手机卡片
+        要显示它们。中枢没有正在放的源（或者刚暂停，中枢就不报源了）时退回
+        内置播放器，暂停着也让歌名留在手机上。
+        """
+        lan = self._lan()
+        if lan is None:
+            return
+        hub = getattr(self.win, "music_hub", None)
+        act = {}
+        if hub is not None:
+            try:
+                act = hub.active() or {}
+            except Exception:  # noqa: BLE001
+                act = {}
+        if act.get("title"):
+            raw = act.get("cover")
+            if not raw:
+                raw = act.get("cover_url")
+            snap = {
+                "title": act.get("title") or "",
+                "artist": act.get("artist") or "",
+                "playing": bool(act.get("playing")),
+                "pos": int(float(act.get("pos") or 0.0) * 1000),
+                "dur": int(float(act.get("dur") or 0.0) * 1000),
+                "cover": self._cover_url(raw, act.get("title"), act.get("artist")),
+                "app": act.get("app") or "",
+            }
+        else:
+            st = {}
+            if self.player is not None:
+                try:
+                    st = self.player.state() or {}
+                except Exception:  # noqa: BLE001
+                    st = {}
+            t = st.get("track") or {}
+            snap = {
+                "title": t.get("name") or "",
+                "artist": t.get("artist") or "",
+                "playing": bool(st.get("playing")),
+                "pos": int(st.get("pos") or 0),
+                "dur": int(st.get("dur") or 0),
+                "cover": t.get("cover") or "",
+                "app": "燧镜" if t else "",
+            }
+        try:
+            lan.set_music(snap)
+        except Exception:  # noqa: BLE001
+            logging.debug("推手机音乐状态失败", exc_info=True)
+
     def _on_change(self) -> None:
         if self.player is None:
             return
@@ -15891,23 +16012,29 @@ class MusicPage(QtWidgets.QWidget):
         for b in (self.btn_prev, self.btn_play, self.btn_next):
             b.setEnabled(has)
         self.slider.setEnabled(has)
-        lan = getattr(getattr(self.win, "tools_card", None), "lan", None)
-        if lan is not None:
-            t = st["track"] or {}
-            try:
-                lan.set_music({
-                    "title": t.get("name") or "",
-                    "artist": t.get("artist") or "",
-                    "playing": bool(st["playing"]),
-                    "pos": int(st["pos"] or 0),
-                    "dur": int(st["dur"] or 0),
-                    "cover": t.get("cover") or "",
-                })
-            except Exception:  # noqa: BLE001
-                pass
+        self._push_lan_music()
 
     def _on_lan_cmd(self, cmd: str) -> None:
-        """手机端点了上一首 / 播放暂停 / 下一首。"""
+        """手机端点了上一首 / 播放暂停 / 下一首。
+
+        先按音乐中枢的当前源按：电脑上用的是 QQ 音乐、网易云、Spotify，这个键
+        就该按在它们身上。中枢没有当前源（或那一源只能看不能按）再退回内置
+        播放器。
+        """
+        hub = getattr(self.win, "music_hub", None)
+        if hub is not None and cmd in ("toggle", "next", "prev"):
+            act = {}
+            try:
+                act = hub.active() or {}
+            except Exception:  # noqa: BLE001
+                act = {}
+            if act.get("sid"):
+                try:
+                    if getattr(hub, cmd)():
+                        QTimer.singleShot(120, self._push_lan_music)
+                        return
+                except Exception:  # noqa: BLE001
+                    logging.debug("手机端音乐控制经中枢落空", exc_info=True)
         p = self.player
         if p is None:
             return
