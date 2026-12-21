@@ -52,7 +52,7 @@ class FakeCam:
 
 
 class FakeEnc:
-    def __init__(self, w, h, fps, bitrate=None, on_access_unit=None):
+    def __init__(self, w, h, fps, bitrate=None, on_access_unit=None, **kw):
         self.obu = on_access_unit
         self.flag = threading.Event()
 
