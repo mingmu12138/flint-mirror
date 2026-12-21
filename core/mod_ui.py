@@ -163,8 +163,46 @@ def _letter_icon(name: str, color: str = "#8a7bd4") -> QtGui.QIcon:
     return QtGui.QIcon(px)
 
 
+_PACK_ICON_NAMES = (
+    "icon.png", "icon.ico", "icon.svg",
+    "logo.png", "logo.svg", "cover.png", "thumb.png",
+)
+
+
+def _pack_icon(root: Path) -> "QtGui.QIcon | None":
+    """包类模组自带图标：先按常见文件名找 assets / 包根，最后取 assets 里任意一张图。"""
+    for base in (root / "assets", root):
+        for name in _PACK_ICON_NAMES:
+            p = base / name
+            try:
+                if not p.exists():
+                    continue
+                ic = QtGui.QIcon(str(p))
+                if not ic.isNull():
+                    return ic
+            except Exception:
+                continue
+
+    # 兜底：作者常把图标起成自己的名字（如 jingfeng.png），assets 根目录第一张图顶上。
+    # 只认 assets 直下，不递归，免得把素材目录里的截图当图标。
+    assets = root / "assets"
+    try:
+        if assets.is_dir():
+            for p in sorted(assets.iterdir()):
+                if not p.is_file() or p.suffix.lower() not in (".png", ".ico", ".svg"):
+                    continue
+                if p.stat().st_size < 1024:      # 太小的多半是占位符/色块
+                    continue
+                ic = QtGui.QIcon(str(p))
+                if not ic.isNull():
+                    return ic
+    except Exception:
+        pass
+    return None
+
+
 def _tile_icon(rt: ModRuntime) -> QtGui.QIcon:
-    """外部程序取它自己的 exe 图标；包类模组用首字母方块。"""
+    """外部程序取它自己的 exe 图标；包类模组先看 assets 里的图标，都没有才用首字母方块。"""
     spec = rt.spec
     if spec.kind == KIND_EXTERNAL:
         try:
@@ -175,6 +213,10 @@ def _tile_icon(rt: ModRuntime) -> QtGui.QIcon:
                     return ic
         except Exception:
             pass
+    else:
+        own = _pack_icon(Path(str(getattr(spec, "root", "") or "")))
+        if own is not None:
+            return own
     return _letter_icon(spec.name, "#20ffe0" if spec.kind == KIND_EXTERNAL else "#8a7bd4")
 
 
@@ -338,6 +380,12 @@ class _Card(QtWidgets.QFrame):
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(12, 9, 10, 9)
         row.setSpacing(10)
+
+        # 列表视图也显示图标：和宫格用同一套取法，取不到仍是首字母方块
+        icon_label = QtWidgets.QLabel()
+        icon_label.setFixedSize(32, 32)
+        icon_label.setPixmap(_tile_icon(rt).pixmap(32, 32))
+        row.addWidget(icon_label, 0, QtCore.Qt.AlignVCenter)
 
         text = QtWidgets.QVBoxLayout()
         text.setSpacing(2)
