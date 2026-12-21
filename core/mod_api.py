@@ -71,6 +71,9 @@ KNOWN_PERMISSIONS = (
     "events",
     "schedule",
     "fs.data",
+    # 往系统的 Equalizer APO 里叠自己的一段 EQ（host.eq）。主 EQ 由燧镜管，
+    # 模组只能叠加、不能改别人的，写成什么由 eq_bus 统一合并。
+    "audio.eq",
 )
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]{1,39}$")
@@ -524,6 +527,170 @@ class _EventsApi:
         EVENTS.emit(name, *args, **kwargs)
 
 
+class _EqApi:
+    """模组借力 Equalizer APO：只能在主 EQ 之上叠加自己那一段，不能取代它。
+
+    为什么不让模组直接写 config：谁整份重写，别人的段和主 EQ 就全没了。
+    所有声明都过 eq_bus，由宿主合并成一份再落盘；Preamp 也由宿主按合成
+    曲线统一算，模组不用管削波。
+
+    用得上它的场景：能让 APO 做个性化补偿的模组（比如某款耳机的模组自带
+    一条校正曲线），或者按游戏场景临时压一段低频。
+    """
+
+    def __init__(self, spec: ModSpec) -> None:
+        self._spec = spec
+        self._keys: set = set()
+
+    # ---------- 只读 ----------
+    def available(self) -> bool:
+        """系统里有没有能用的 APO。没装就别 claim，声明了也不会有声音变化。"""
+        try:
+            from . import apo_setup
+        except ImportError:
+            return False
+        try:
+            return bool(apo_setup.is_installed())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def current_device(self) -> str:
+        """当前默认输出设备的名字，想按设备分别处理时用。"""
+        try:
+            from . import audioout
+        except ImportError:
+            return ""
+        try:
+            return audioout.device_name(audioout.get_default_render()) or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def mounted(self, device: str = "") -> bool:
+        """该输出设备有没有真的挂上 APO。device 空 = 当前默认设备。
+
+        available() 只说装没装；装了但没挂，写什么都没声音变化。
+        device 可以是 MMDevice 的 `{0.0.0.00000000}.{guid}`，也可以是
+        current_device() 那种全名，两种都认。
+        """
+        guard(self._spec, "audio.eq")
+        try:
+            from . import apo_setup
+        except ImportError:
+            return False
+        try:
+            want = " ".join(str(device or "").split())
+            gid = apo_setup.guid_of(want) if want else apo_setup.default_guid()
+            if not gid and want:
+                # 传的是设备名而不是 MMDevice id：在端点表里按名字对一下。
+                # 全名带「头戴式耳机 (…)」前缀，模组通常只拿得到后半截，双向包含都算
+                for ep in apo_setup.endpoints(active_only=False):
+                    name = str(ep.get("name") or "").strip()
+                    if name and (want == name or want in name or name in want):
+                        gid = str(ep.get("guid") or "")
+                        break
+            return bool(gid and apo_setup.is_mounted(gid))
+        except Exception:  # noqa: BLE001
+            return False
+
+    # ---------- 声明 ----------
+    def claim(self, key: str, bands: List[float], device: str = "") -> bool:
+        """声明一段 EQ。bands 是十个增益（32…16000 Hz，单位 dB），device 空 = 所有设备。
+
+        同一个 key 反复 claim 是覆盖，不是叠加 —— 自己定时刷新时不用担心越叠越多。
+        """
+        guard(self._spec, "audio.eq")
+        try:
+            from . import eq_bus
+        except ImportError:
+            return False
+        ok, msg = eq_bus.post(self._spec.id, key, list(bands or []), device)
+        if ok:
+            self._keys.add(str(key))
+        else:
+            log(f"[{self._spec.id}] eq.claim({key}) 被拒：{msg}", logging.WARNING)
+        return ok
+
+    def release(self, key: str) -> None:
+        try:
+            from . import eq_bus
+        except ImportError:
+            return
+        eq_bus.release(self._spec.id, str(key))
+        self._keys.discard(str(key))
+
+    def is_active(self, key: str) -> bool:
+        try:
+            from . import eq_bus
+        except ImportError:
+            return False
+        return eq_bus.has(self._spec.id, str(key))
+
+    def release_all(self) -> int:
+        """宿主在停用/卸载时调用。模组自己也可以主动清空。"""
+        try:
+            from . import eq_bus
+        except ImportError:
+            return 0
+        n = eq_bus.release_mod(self._spec.id)
+        self._keys.clear()
+        return n
+
+    # ---------- 插件 ----------
+    def plugin_dir(self) -> str:
+        """宿主托管的可写插件目录绝对路径，保证已存在。"""
+        guard(self._spec, "audio.eq")
+        try:
+            from . import apo
+        except ImportError:
+            return ""
+        try:
+            return str(apo.vst_dir())
+        except OSError:
+            return ""
+
+    def plugin_claim(self, key: str, dll: str, device: str = "") -> Tuple[bool, str]:
+        """在某台设备上挂一个 VST2 插件，返回 (ok, 说明)。
+
+        dll 可以直接给模组自己 assets 里的原件绝对路径：宿主负责校验、复制进
+        托管目录、再把这之后的绝对路径写进配置，模组不碰文件系统。
+        返回 tuple 而不是像 claim 那样只给 bool，是因为失败原因（文件没了 /
+        不是 64 位 / 不是 VST2 / APO 没挂上）对用户有意义，得能原样显示。
+        """
+        guard(self._spec, "audio.eq")
+        try:
+            from . import apo, eq_bus
+        except ImportError:
+            return False, "宿主缺少 APO 模块"
+        if not self.available():
+            return False, "本机没装 Equalizer APO"
+        if not self.mounted(device):
+            return False, "这台输出设备还没挂上 APO，插件不会生效"
+
+        ok, where = apo.vst_install(dll, tag=self._spec.id)
+        if not ok:
+            log(f"[{self._spec.id}] eq.plugin_claim({key}) 插件被拒：{where}",
+                logging.WARNING)
+            return False, where
+
+        ok, msg = eq_bus.post_vst(self._spec.id, key, where, device)
+        if ok:
+            self._keys.add(str(key))
+        else:
+            log(f"[{self._spec.id}] eq.plugin_claim({key}) 被拒：{msg}",
+                logging.WARNING)
+        return ok, msg
+
+    def plugin_release(self, key: str) -> None:
+        self.release(key)
+
+    def plugin_active(self, key: str) -> bool:
+        return self.is_active(key)
+
+    def plugin_release_all(self) -> int:
+        """宿主在模组停用/卸载时调用。模组自己也可以主动清空。"""
+        return self.release_all()
+
+
 class Host:
     """传给模组 on_load(host) 的那个 host。"""
 
@@ -548,6 +715,7 @@ class Host:
         self.shell = _ShellApi(spec)
         self.schedule = _ScheduleApi(spec)
         self.events = _EventsApi(spec)
+        self.eq = _EqApi(spec)
         self._notify = notify
 
     def notify(self, title: str, text: str, level: str = "info") -> None:
@@ -695,6 +863,8 @@ class ModRuntime:
                 if callable(fn):
                     fn()
             self.host.schedule._stop_all()
+            # 模组走了就不能还占着 EQ，否则用户停用了却还在被改声音
+            self.host.eq.release_all()
             self._enabled = False
             self.status = STATUS_LOADED
             return True
