@@ -84,6 +84,15 @@ _APP_NAMES = {
     "vlc": "VLC",
     "zunemusic": "媒体播放器",
     "wmplayer": "Windows Media Player",
+    # 视频客户端：它们也会上报媒体会话，但不是在放音乐。
+    # 名字补上，否则界面会显示成 appid 尾段那种半截乱码。
+    "bilibili": "哔哩哔哩",
+    "douyin": "抖音",
+    "aweme": "抖音",
+    "iqiyi": "爱奇艺",
+    "qyclient": "爱奇艺",
+    "qqlive": "腾讯视频",
+    "youku": "优酷",
     "msedge": "浏览器",
     "chrome": "浏览器",
     "firefox": "浏览器",
@@ -483,6 +492,30 @@ _WINDOW_ALIAS = {
     "kwservice.exe": "kwmusic",
     "kwservice": "kwmusic",
 }
+
+# 独占互斥只管这几个：它们是"放音乐的客户端"。
+# PotPlayer / VLC 是万能播放器，多半在看电影，默认不参与互斥 —— 谁用它听歌
+# 自己去播放来源里勾上。这张表只影响互斥和主角选择，不影响识别（_MUSIC_EXES
+# 仍然是"这个进程可能在出声"的名单）。
+_EXCLUSIVE_EXES = tuple(
+    k for k in _MUSIC_EXES if k not in ("potplayer", "vlc")
+)
+
+
+def _is_music_source(src: Dict) -> bool:
+    """这个源算不算"在放音乐"。
+
+    B站、抖音、浏览器、Oopz 这些也会往系统上报媒体会话或者出声，它们不是
+    音乐播放器。只按 appid / 进程名对音乐名单，对不上的当作"别的正在放"。
+
+    判断结果决定三件事：能不能参与独占互斥、能不能抢主角、要不要进音乐卡片。
+    """
+    if not src:
+        return False
+    if src.get("kind") in ("builtin", "netease"):
+        return True
+    tag = ("%s %s" % (src.get("appid") or "", src.get("app") or "")).lower()
+    return any(k in tag for k in _EXCLUSIVE_EXES)
 
 
 _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -930,10 +963,14 @@ class Hub(QtCore.QObject):
                         self._ncdp.connect()
                     if self._ncdp.ws is None:
                         self._maybe_auto_takeover(bool(procs))
-                        if not self._hinted and time.time() - self._started_at > 8 \
+                        # 只在真的在放歌时提一句。光开着客户端不打扰；
+                        # 接管会杀掉重启客户端，所以要说清代价，让用户自己决定。
+                        if not self._hinted and self._netease_peak >= 0.02 \
+                                and time.time() - self._started_at > 8 \
                                 and procs and not self._auto_on():
                             self._hinted = True
-                            self._emit_hint("网易云在跑，但没接通：设置 → 音乐里点「立即接管」")
+                            self._emit_hint("网易云在放歌 · 接管会重启客户端，"
+                                            "需要的话去设置 → 音乐点「立即接管」")
                 else:
                     snap = self._ncdp.poll()
                     self._netease = snap or {}
@@ -949,17 +986,17 @@ class Hub(QtCore.QObject):
             pass
 
     def _auto_on(self) -> bool:
-        """设置 → 音乐 → 自动接管网易云。"""
+        """设置 → 音乐 → 自动接管网易云。默认关：接管要重启客户端。"""
         cfg = self.cfg
         if cfg is None:
-            return True
+            return False
         try:
             val = getattr(cfg, "netease_auto", None)
             if val is None and hasattr(cfg, "get"):
-                val = cfg.get("netease_auto", True)
+                val = cfg.get("netease_auto", False)
             return bool(val)
         except Exception:  # noqa: BLE001
-            return True
+            return False
 
     def _maybe_auto_takeover(self, has_proc: bool) -> None:
         """检测到网易云在放歌就自己重启一次接上去，用户不用点按钮。
@@ -1020,7 +1057,10 @@ class Hub(QtCore.QObject):
         if not procs:
             return False
         exe = procs[0][1]
-        was_playing = bool((self._netease or {}).get("playing"))
+        # 接管之前 self._netease 一定是空的（触发接管的前提就是没连上），
+        # 所以只看它永远是 False，续播那句永远不执行。补上峰值：既然是因为
+        # 听到声音才来接管，重启后就该接着放。
+        was_playing = bool((self._netease or {}).get("playing")) or self._netease_peak >= 0.02
         # 它刚才要是缩在托盘里，重启后还得缩回去，不能把用户从全屏游戏里顶出来
         was_hidden = _netease_win_hidden()
         for pid, _ in procs:
@@ -1055,7 +1095,15 @@ class Hub(QtCore.QObject):
             time.sleep(0.6)
         self._netease = snap
         if snap and not snap.get("playing") and was_playing:
-            self._ncdp.act("play")
+            # 刚起来的客户端界面上播放键可能还没挂上，act() 会空点。play 是幂等
+            # 的（已经在放就直接返回 true），多点几次不会把正在放的停掉。
+            for _ in range(6):
+                if snap.get("hasPlay") and self._ncdp.act("play"):
+                    break
+                time.sleep(0.6)
+                snap = self._ncdp.poll() or snap
+                if snap.get("playing"):
+                    break
         if was_hidden:
             # 界面就绪了，把它缩回托盘，别把用户从全屏游戏里顶出来
             for _ in range(12):
@@ -1289,10 +1337,16 @@ class Hub(QtCore.QObject):
 
     @staticmethod
     def _pick(sources: List[Dict]) -> Dict:
+        """谁当主角。
+
+        音乐优先：有音乐在放就轮不到视频当主角。以前只看音量峰值，B站 一出声
+        峰值最高就成了"正在播放：某视频"，灵巧岛和手机卡片全跟着错。
+        """
         playing = [s for s in sources if s["playing"]]
         if not playing:
             return {}
         return max(playing, key=lambda s: (
+            1 if _is_music_source(s) else 0,
             float(s.get("peak") or 0.0),
             1 if s["kind"] == "builtin" else 0,
         ))
@@ -1333,6 +1387,11 @@ class Hub(QtCore.QObject):
         if not self._exclusive_on() or not act or not act.get("playing"):
             self._excl_sid = ""
             return
+        # 主角本身不是音乐（在放视频、开着浏览器、语音软件在响），谁也别停。
+        # 以前这里不看类型，B站视频一出声就被当成"当前音乐"，别的源跟着遭殃。
+        if not _is_music_source(act):
+            self._excl_sid = act.get("sid", "")
+            return
         builtin = act.get("kind") == "builtin"
         if self._exclusive_mode() == "flint":
             if not builtin:  # 以燧镜为主，外部软件出声不管它
@@ -1348,6 +1407,9 @@ class Hub(QtCore.QObject):
             if s.get("sid") == act.get("sid"):
                 continue
             if not s.get("playing") or not s.get("controllable"):
+                continue
+            # 不是音乐的源不碰：视频客户端、浏览器、语音软件一律放过
+            if not _is_music_source(s):
                 continue
             if s.get("kind") in ("smtc", "builtin", "netease"):
                 log.info("互斥：暂停 %s", s.get("app"))
