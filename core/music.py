@@ -1270,9 +1270,10 @@ class Hub(QtCore.QObject):
         music_on = self._music_on()
         act = self._pick(all_srcs, music_on)
         if not act:
-            # 刚暂停时别立刻从岛上撤掉，留着好按回来；真关了播放器就自然消失
+            # 刚暂停时别立刻从岛上撤掉，留着好按回来；真关了播放器就自然消失。
+            # 兜底同样只认音乐源，不然非音乐的源会借这条路回到岛上。
             last = self._last_pick
-            if last and last.get("sid"):
+            if last and last.get("sid") and _is_music_source(last, music_on):
                 for s in all_srcs:
                     if s["sid"] == last["sid"]:
                         act = s
@@ -1347,12 +1348,17 @@ class Hub(QtCore.QObject):
 
         音乐优先：有音乐在放就轮不到视频当主角。以前只看音量峰值，B站 一出声
         峰值最高就成了"正在播放：某视频"，灵巧岛和手机卡片全跟着错。
+
+        名单外的来源不进候选。以前"算不算音乐"只当排序权重，max() 总要挑出一个，
+        于是玩游戏时 javaw.exe 一出声，灵动岛就显示"Minecraft* 26.3"。
         """
         playing = [s for s in sources if s["playing"]]
         if not playing:
             return {}
-        return max(playing, key=lambda s: (
-            1 if _is_music_source(s, saved) else 0,
+        music = [s for s in playing if _is_music_source(s, saved)]
+        if not music:
+            return {}
+        return max(music, key=lambda s: (
             float(s.get("peak") or 0.0),
             1 if s["kind"] == "builtin" else 0,
         ))
