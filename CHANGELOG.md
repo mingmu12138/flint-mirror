@@ -1,5 +1,54 @@
 # 更新日志
 
+## v1.18.0（2026-12-25）
+
+### 新增：播放来源改成一份可勾的名单
+
+- 因：`_MUSIC_EXES` 是写死的模块级集合，判断「是不是音乐」靠 `appid + 应用名` 的字符串子串匹配，加一个播放器就得改代码再发版；名单外的程序（各种视频客户端、直播、网页播放器）落在「非音乐」上，但用户没法干预
+- 新增 `core/music_sources.py`：出厂 19 条记录（音乐 11 / 视频 6 / 两栖 2），字段 `key`（稳定主键，界面与配置都用它）、`name`（中文名）、`group`、`on`（默认是否算音乐）、`alias`（同软件的多个进程名 / appid，用 `/` 分隔）
+- 匹配：`alias` 取最长命中，另设 `_MIN_PAT = 3` 挡住 `qq`、`mu` 这类短词误撞；`is_music()` 对名单外一律返回 `False`
+- 发现：`discover()` 收未在名单里的来源进 `seen`，按最后出现时间淘汰，上限 40 条；只在出现新条目时落盘
+- 改名不换行：酷我 `kuwo / kwmusic / kwservice` 合成一条记录，界面一个开关
+- 汽水音乐按 `qishui / sodamusic / soda` 入表 —— 它只做客户端识别，不再为单个播放器新建对接模块
+
+### 改：`core/music.py` 从名单取源
+
+- `_MUSIC_EXES` 降级为「标题解析兜底表」，不再参与「算不算音乐」的判定
+- `_EXCLUSIVE_EXES = ms.exe_patterns()`，由名单生成
+- `_is_music_source(src, saved=None)` 改走名单；`Hub._pick(sources, saved=None)` 排序键的三部分不变，但第一段来自名单
+- `_enforce_exclusive()` 的两道闸都传入 `music_on`，名单外来源既不当主角也不被暂停
+- 新增 `Hub._discover_sources()`，写 `music_source_seen`
+
+### 新增：通知中枢
+
+- 新增 `core/notify.py`：只回答「这一次落在哪」，不回答「要不要」。落点 `osd` / `inline` / `notify` / `badge` / `off`。纯 ctypes 无 Qt 依赖，可脱离界面单测
+- 全屏判据两条并用：`SHQueryUserNotificationState` 覆盖独占全屏与演示模式，DWM 扩展框与 `MonitorFromWindow` 矩形比对（容差 2px）兜住无边框窗口化；`Progman` / `WorkerW` / `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 不算全屏
+- 新增 `core/notify_catalog.py`：52 项，分 10 组（截图 5 / 录屏 5 / 回放 5 / 显示 4 / 音频 5 / 输入 5 / 手机 6 / 系统 3 / 状态 9 / 明确不提 5），每项三档 `light` / `important` / `off`，另有标准 / 安静 / 全部关闭三套预设
+- `CRITICAL` 9 项（`shot.fail`、`rec.fail`、`rec.broken`、`replay.fail`、`audio.eq_fail`、`sys.disk`、`phone.shot`、`phone.rec`、`phone.action`），重要提示且属关键项才常驻
+- 全屏时任何档位一律降为角标
+
+### 新增：设置 → 通知（第 10 页）
+
+- 三预设按钮 + 按组分列、每项一个三档下拉，与默认值相同则不写进配置
+- 托盘角标：`AppTray.set_badge(critical=False)` / `clear_badge()`，在程序图标上叠圆点，关键项 22px
+- `AudioOSD` 泛化成通用浮层：新增 `flash(title, sub="", warn=False, sticky=False, icon=None, hold_ms=0)`，`show_device()` 转调它；`warn` 时边框与标题转警示色，常驻 4200ms、普通 2000ms
+
+### 新增：接线
+
+- `MainWindow.notify(key, title, sub, warn, sticky)`：查档位 → `Notifier.place()` → 分派浮层 / 窗口内 / 系统通知 / 角标，返回落点
+- 截图 4 处、录屏 3 处、回放 4 处、分辨率 4 处、音频 5 处、连点 3 处、手机联动 6 处、热键冲突 1 处、磁盘 1 处
+- 音频输出切换的设备名只由浮层显示，窗口内不再重复
+- `MainWindow._rec_watch()` 录屏看门狗，5 秒一查：录制非人工中断会报，连录超过 30 分钟会提
+- `MainWindow._disk_guard(root, need_gb=2.0)`：开录前看目标盘，不够就不让开
+- 删掉四条没有触发点的空条目（超时自动回滚、耳机插拔、授权到期、上次异常退出），设置页不留永远不响的开关
+- 失败类统一走 `notify(..., warn=True)`，不再散落 `toast()` + `tray.showMessage()` 两套
+
+### 自检
+
+- `自检_播放来源.py` 43 项：名单匹配、发现与上限、分组、开关落盘、名单外一律非音乐
+- `自检_通知页.py` 22 项：落点判定、清单与预设、脏值清洗、通知页渲染、改档落盘、预设刷新
+- `_t_notify.py` 与 `_t_catalog.py` 全绿
+
 ## v1.17.4（2026-12-25）
 
 ### 修：看视频时被燧镜自己按了暂停
