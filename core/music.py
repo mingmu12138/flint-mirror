@@ -40,6 +40,8 @@ from typing import Dict, List, Optional
 
 from PySide6 import QtCore
 
+from core import music_sources as ms
+
 log = logging.getLogger(__name__)
 
 try:
@@ -480,7 +482,9 @@ def friendly_app(app_id: str) -> str:
     return app_id.split(".")[-1]
 
 
-# 这些进程本来就放音乐，标题里没有「歌名 - 歌手」也认它
+# 这些进程本来就放音乐，标题里没有「歌名 - 歌手」也认它。
+# 名单的权威定义在 core/music_sources.py，这里只留一个由它算出来的元组，
+# 给「窗口标题能不能当歌名用」这类判断当兜底（不改设置也不影响它）。
 _MUSIC_EXES = (
     "cloudmusic", "qqmusic", "kugou", "kwmusic", "kwservice", "kuwo", "spotify",
     "foobar", "potplayer", "vlc", "musicbee", "zunemusic", "aimp", "groove",
@@ -493,29 +497,29 @@ _WINDOW_ALIAS = {
     "kwservice": "kwmusic",
 }
 
-# 独占互斥只管这几个：它们是"放音乐的客户端"。
-# PotPlayer / VLC 是万能播放器，多半在看电影，默认不参与互斥 —— 谁用它听歌
-# 自己去播放来源里勾上。这张表只影响互斥和主角选择，不影响识别（_MUSIC_EXES
-# 仍然是"这个进程可能在出声"的名单）。
-_EXCLUSIVE_EXES = tuple(
-    k for k in _MUSIC_EXES if k not in ("potplayer", "vlc")
-)
+# 独占互斥只看名单："这个来源算不算在放音乐"。
+# 名单在 core/music_sources.py，一条记录一个开关，用户在设置 → 音乐里勾。
+# 这里留一个默认状态下的片段表，供日志与老自检引用；判定本身一律走名单。
+_EXCLUSIVE_EXES = ms.exe_patterns()
 
 
-def _is_music_source(src: Dict) -> bool:
+def _is_music_source(src: Dict, saved: Optional[Dict] = None) -> bool:
     """这个源算不算"在放音乐"。
 
     B站、抖音、浏览器、Oopz 这些也会往系统上报媒体会话或者出声，它们不是
-    音乐播放器。只按 appid / 进程名对音乐名单，对不上的当作"别的正在放"。
+    音乐播放器。名单里没有的来源一律按"不是音乐"处理 —— 新装的软件最坏
+    只是没被管，不会出现"正看着视频被暂停"。
 
     判断结果决定三件事：能不能参与独占互斥、能不能抢主角、要不要进音乐卡片。
+
+    `saved` 是用户在设置里改过的开关（key → 是否算音乐），缺省取出厂默认。
     """
     if not src:
         return False
     if src.get("kind") in ("builtin", "netease"):
         return True
-    tag = ("%s %s" % (src.get("appid") or "", src.get("app") or "")).lower()
-    return any(k in tag for k in _EXCLUSIVE_EXES)
+    tag = "%s %s" % (src.get("appid") or "", src.get("app") or "")
+    return ms.is_music(tag, saved)
 
 
 _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1263,7 +1267,8 @@ class Hub(QtCore.QObject):
             + ([builtin] if builtin else [])
         all_srcs.sort(key=lambda s: (not s["playing"], -float(s.get("peak") or 0.0)))
 
-        act = self._pick(all_srcs)
+        music_on = self._music_on()
+        act = self._pick(all_srcs, music_on)
         if not act:
             # 刚暂停时别立刻从岛上撤掉，留着好按回来；真关了播放器就自然消失
             last = self._last_pick
@@ -1276,6 +1281,7 @@ class Hub(QtCore.QObject):
             self._last_pick = dict(act)
         self._sources = all_srcs
         self._active = act
+        self._discover_sources(all_srcs, music_on)
 
         self._enforce_exclusive(all_srcs, act)
 
@@ -1336,7 +1342,7 @@ class Hub(QtCore.QObject):
         return src
 
     @staticmethod
-    def _pick(sources: List[Dict]) -> Dict:
+    def _pick(sources: List[Dict], saved: Optional[Dict] = None) -> Dict:
         """谁当主角。
 
         音乐优先：有音乐在放就轮不到视频当主角。以前只看音量峰值，B站 一出声
@@ -1346,12 +1352,49 @@ class Hub(QtCore.QObject):
         if not playing:
             return {}
         return max(playing, key=lambda s: (
-            1 if _is_music_source(s) else 0,
+            1 if _is_music_source(s, saved) else 0,
             float(s.get("peak") or 0.0),
             1 if s["kind"] == "builtin" else 0,
         ))
 
     # ---------------------------------------------------------------- 互斥
+    def _music_on(self) -> Dict[str, bool]:
+        """用户在设置 → 音乐里改过的来源开关（key → 算不算音乐）。"""
+        cfg = self.cfg
+        if cfg is None:
+            return {}
+        try:
+            val = getattr(cfg, "music_source_on", None)
+            if val is None and hasattr(cfg, "get"):
+                val = cfg.get("music_source_on", {})
+            return dict(val or {})
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _discover_sources(self, sources: List[Dict], music_on: Dict) -> None:
+        """把系统里出现、名单里没有的来源记进配置，给设置页的「未分类」用。
+
+        只在真的有新条目时才写盘 —— 这个方法每秒被调一次（# 注：轮询间隔）。
+        没新增就什么都不做，count / last 的更新留着下次有新条目时一起落盘。
+        """
+        cfg = self.cfg
+        seen = getattr(cfg, "music_source_seen", None) if cfg is not None else None
+        if not isinstance(seen, dict):
+            return
+        try:
+            added = ms.discover(sources, seen, music_on)
+        except Exception:  # noqa: BLE001
+            return
+        if not added:
+            return
+        log.info("播放来源：新发现 %d 个未分类客户端（共 %d 个）", added, len(seen))
+        saver = getattr(cfg, "save", None)
+        if callable(saver):
+            try:
+                saver()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _exclusive_on(self) -> bool:
         cfg = self.cfg
         if cfg is None:
@@ -1387,9 +1430,10 @@ class Hub(QtCore.QObject):
         if not self._exclusive_on() or not act or not act.get("playing"):
             self._excl_sid = ""
             return
+        music_on = self._music_on()
         # 主角本身不是音乐（在放视频、开着浏览器、语音软件在响），谁也别停。
         # 以前这里不看类型，B站视频一出声就被当成"当前音乐"，别的源跟着遭殃。
-        if not _is_music_source(act):
+        if not _is_music_source(act, music_on):
             self._excl_sid = act.get("sid", "")
             return
         builtin = act.get("kind") == "builtin"
@@ -1409,7 +1453,7 @@ class Hub(QtCore.QObject):
             if not s.get("playing") or not s.get("controllable"):
                 continue
             # 不是音乐的源不碰：视频客户端、浏览器、语音软件一律放过
-            if not _is_music_source(s):
+            if not _is_music_source(s, music_on):
                 continue
             if s.get("kind") in ("smtc", "builtin", "netease"):
                 log.info("互斥：暂停 %s", s.get("app"))
