@@ -654,7 +654,9 @@ class Config:
         # 独占：关 / 以音乐软件为主 / 以燧镜为主；网易云自动接管
         self.music_exclusive: bool = False
         self.music_exclusive_mode: str = "app"
-        self.netease_auto: bool = True
+        # 默认不自动接管：接管要杀掉重启网易云，正在放歌的人被打断一次不值得。
+        # 检测到在放歌只提示，用户点了才动手；点过「以后自动」才置 True。
+        self.netease_auto: bool = False
         # 手机投屏：上次投的那台（serial 或无线地址），以及无线那台的 mDNS 名字
         # （无线调试的端口每次重开都会变，只有 mDNS 名字是稳定的）
         self.cast_serial: str = ""
@@ -877,8 +879,9 @@ class Config:
         # 独占以谁为主：app = 音乐软件之间互抢（燧镜不参与），flint = 燧镜放歌时才抢
         mode = str(raw.get("music_exclusive_mode", "app") or "app").strip().lower()
         self.music_exclusive_mode = mode if mode in ("app", "flint") else "app"
-        # 检测到网易云在放歌就自己接管一次，不用手点
-        self.netease_auto = bool(raw.get("netease_auto", True))
+        # 检测到网易云在放歌只提示，用户点了才接管；默认不自动重启它。
+        # 老存档里没有这个键的，也按关闭处理。
+        self.netease_auto = bool(raw.get("netease_auto", False))
         self.gm_plan = str(raw.get("gm_plan", "") or "").strip()[:64]
         gres = raw.get("gm_res") or []
         if isinstance(gres, (list, tuple)) and len(gres) >= 2:
@@ -1254,7 +1257,7 @@ class Config:
             "music_volume": round(float(getattr(self, "music_volume", 0.7)), 4),
             "music_exclusive": bool(getattr(self, "music_exclusive", False)),
             "music_exclusive_mode": str(getattr(self, "music_exclusive_mode", "app") or "app"),
-            "netease_auto": bool(getattr(self, "netease_auto", True)),
+            "netease_auto": bool(getattr(self, "netease_auto", False)),
             "gm_plan": getattr(self, "gm_plan", ""),
             "gm_res": list(getattr(self, "gm_res", []) or []),
             "gm_opts": dict(getattr(self, "gm_opts", {}) or {}),
