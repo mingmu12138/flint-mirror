@@ -657,6 +657,13 @@ class Config:
         # 默认不自动接管：接管要杀掉重启网易云，正在放歌的人被打断一次不值得。
         # 检测到在放歌只提示，用户点了才动手；点过「以后自动」才置 True。
         self.netease_auto: bool = False
+        # 播放来源名单：用户在设置 → 音乐里改过的开关（key → 算不算音乐）。
+        # 只存改过的，没写在这里的一律取出厂默认（core/music_sources.py）。
+        self.music_source_on: dict = {}
+        # 系统里见过、但名单里还没有的来源：appid → {app, name, count, last}
+        self.music_source_seen: dict = {}
+        # 通知档位：key → light / important / off，只存改过的（默认见 notify_catalog）
+        self.notify_levels: dict = {}
         # 手机投屏：上次投的那台（serial 或无线地址），以及无线那台的 mDNS 名字
         # （无线调试的端口每次重开都会变，只有 mDNS 名字是稳定的）
         self.cast_serial: str = ""
@@ -882,6 +889,32 @@ class Config:
         # 检测到网易云在放歌只提示，用户点了才接管；默认不自动重启它。
         # 老存档里没有这个键的，也按关闭处理。
         self.netease_auto = bool(raw.get("netease_auto", False))
+        # 播放来源名单：只留 bool，脏值一律当没写过（走默认）
+        on = raw.get("music_source_on")
+        if isinstance(on, dict):
+            self.music_source_on = {
+                str(k)[:64]: bool(v) for k, v in on.items() if str(k)
+            }
+        seen = raw.get("music_source_seen")
+        if isinstance(seen, dict):
+            clean = {}
+            for k, v in seen.items():
+                if not k or not isinstance(v, dict):
+                    continue
+                clean[str(k)[:160]] = {
+                    "app": str(v.get("app") or "")[:60],
+                    "name": str(v.get("name") or "")[:60],
+                    "count": int(v.get("count") or 0),
+                    "last": float(v.get("last") or 0.0),
+                }
+            self.music_source_seen = clean
+        lv = raw.get("notify_levels")
+        if isinstance(lv, dict):
+            ok = ("light", "important", "off")
+            self.notify_levels = {
+                str(k)[:80]: str(v) for k, v in lv.items()
+                if str(k) and str(v) in ok
+            }
         self.gm_plan = str(raw.get("gm_plan", "") or "").strip()[:64]
         gres = raw.get("gm_res") or []
         if isinstance(gres, (list, tuple)) and len(gres) >= 2:
@@ -1258,6 +1291,9 @@ class Config:
             "music_exclusive": bool(getattr(self, "music_exclusive", False)),
             "music_exclusive_mode": str(getattr(self, "music_exclusive_mode", "app") or "app"),
             "netease_auto": bool(getattr(self, "netease_auto", False)),
+            "music_source_on": dict(getattr(self, "music_source_on", {}) or {}),
+            "music_source_seen": dict(getattr(self, "music_source_seen", {}) or {}),
+            "notify_levels": dict(getattr(self, "notify_levels", {}) or {}),
             "gm_plan": getattr(self, "gm_plan", ""),
             "gm_res": list(getattr(self, "gm_res", []) or []),
             "gm_opts": dict(getattr(self, "gm_opts", {}) or {}),
