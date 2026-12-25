@@ -37,6 +37,9 @@ from core import (ace, artwork, audioout, apo, apo_setup, autoeq, eq_bus, automa
                     traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
                     mcwin, macro, hwreport, autoclick)
 from core import player as mplayer
+from core import music_sources as msrc
+from core import notify as ntf
+from core import notify_catalog as ncat
 from core import artbg
 from core.artbg import ArtLayer
 from core.hotkey import (
@@ -109,7 +112,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.17.4"
+APP_VERSION = "v1.18.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1669,6 +1672,26 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-25 · v1.18.0",
+        [
+            "新增：设置 → 音乐多了「播放来源」一栏。哪些程序算音乐，改成一份名单，"
+            "一条一个开关，勾上才算。名单外的一律不碰 —— 看视频、开直播永远不会被当成音乐接管",
+            "新增：名单外的播放器只要出过声，会自动出现在「未分类」里，勾一下就纳入；"
+            "界面显示中文名，同一软件多个进程名合成一行",
+            "新增：汽水音乐进了名单。它只做客户端识别，不再为每个播放器单独写对接模块",
+            "新增：设置 → 通知。提醒分成三档 —— 轻提示（左上角浮层，窗口最小化也看得见）、"
+            "重要提示（系统通知）、关闭；另有标准 / 安静 / 全部关闭三套预设，一次配好",
+            "新增：重要提示同时点亮托盘角标；失败类提醒会自己常驻，不用另选一档。"
+            "全屏程序在前台时一律只点角标，不弹任何东西，退出全屏自己看",
+            "新增：截图、录屏、回放缓冲、分辨率切换、音频输出、鼠标连点、手机遥控、"
+            "热键冲突、磁盘空间不足，这些都接进了通知，人在游戏里也知道成没成",
+            "新增：录屏看门狗。录到一半编码器或设备掉了会明确报出来，"
+            "连录超过 30 分钟也提一句",
+            "改：切换音频输出时设备名只由左上角浮层显示，窗口里不再重复一遍",
+            "说明：以后再加播放器，只需要在名单里加一条配置，不用新建对接模块",
+        ],
+    ),
     (
         "2026-12-25 · v1.17.4",
         [
@@ -5636,6 +5659,133 @@ class SettingsDialog(QtWidgets.QDialog):
                 pass
         self.win.toast("网易云自动接管：" + ("已开启" if on else "已关闭"), True)
 
+    # ------------------------------------------------------ 通知档位
+    def _notify_level(self, key: str) -> str:
+        return ncat.level_of(key, dict(getattr(self.cfg, "notify_levels", {}) or {}))
+
+    def _on_notify_level(self, key: str, level: str) -> None:
+        if not level:
+            return
+        cur = dict(getattr(self.cfg, "notify_levels", {}) or {})
+        if level == ncat.DEFAULTS.get(key):
+            cur.pop(key, None)  # 和默认一致就不留痕
+        else:
+            cur[key] = level
+        self.cfg.notify_levels = cur
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_notify_preset(self, name: str) -> None:
+        cur = ncat.apply_preset(
+            name, dict(getattr(self.cfg, "notify_levels", {}) or {}))
+        self.cfg.notify_levels = cur
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        for key, box in (getattr(self, "_noti_boxes", None) or {}).items():
+            idx = box.findData(ncat.level_of(key, cur))
+            if idx >= 0 and idx != box.currentIndex():
+                box.blockSignals(True)
+                box.setCurrentIndex(idx)
+                box.blockSignals(False)
+        self.win.toast("通知已套用预设：%s" % name, True)
+
+    # ------------------------------------------------------ 播放来源名单
+    def _wipe_layout(self, lay) -> None:
+        """把一个布局里的东西全删掉，含嵌套布局。重建名单时用。"""
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+                continue
+            sub = item.layout()
+            if sub is not None:
+                self._wipe_layout(sub)
+
+    def _rebuild_sources(self) -> None:
+        """按当前配置重画「播放来源」那一块。"""
+        lay = getattr(self, "_src_list", None)
+        if lay is None:
+            return
+        self._wipe_layout(lay)
+        saved = dict(getattr(self.cfg, "music_source_on", {}) or {})
+        seen = dict(getattr(self.cfg, "music_source_seen", {}) or {})
+        for gid, title, desc, rows in msrc.by_group(seen, saved):
+            head = QtWidgets.QHBoxLayout()
+            head.setSpacing(8)
+            lab = QtWidgets.QLabel(title)
+            f = lab.font()
+            f.setBold(True)
+            lab.setFont(f)
+            head.addWidget(lab)
+            tip = QtWidgets.QLabel(desc)
+            tip.setObjectName("Small")
+            tip.setWordWrap(True)
+            head.addWidget(tip, 1)
+            lay.addLayout(head)
+
+            grid = QtWidgets.QGridLayout()
+            grid.setHorizontalSpacing(18)
+            grid.setVerticalSpacing(2)
+            for i, item in enumerate(rows):
+                chk = QtWidgets.QCheckBox(item["name"])
+                chk.setChecked(bool(item["on"]))
+                if gid == msrc.UNKNOWN:
+                    meta = seen.get(item["key"]) or {}
+                    chk.setText("%s（未分类%s）" % (
+                        item["name"],
+                        "，见过 %d 次" % int(meta.get("count") or 0)
+                        if int(meta.get("count") or 0) > 1 else "",
+                    ))
+                    chk.setToolTip("识别到的来源：%s\n默认不管；勾上就当音乐对待" % item["key"])
+                elif item.get("alias"):
+                    chk.setToolTip("能识别的进程名：%s" % "、".join(item["alias"]))
+                chk.toggled.connect(
+                    lambda on, k=item["key"]: self._on_source_toggle(k, on))
+                grid.addWidget(chk, i // 2, i % 2)
+            lay.addLayout(grid)
+
+    def _on_source_toggle(self, key: str, on: bool) -> None:
+        cur = dict(getattr(self.cfg, "music_source_on", {}) or {})
+        rec = msrc.record(key)
+        default = bool(rec and rec.get("on"))
+        if bool(on) == default:
+            cur.pop(key, None)  # 和出厂一致就不留痕，配置里少一堆无意义的键
+        else:
+            cur[key] = bool(on)
+        self.cfg.music_source_on = cur
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        name = msrc.name_of(key)
+        self.win.toast(
+            ("%s：算音乐，会参与独占" if on else "%s：不管它，不暂停也不抢主角") % name,
+            True,
+        )
+
+    def _clear_unknown_sources(self) -> None:
+        known = {d["key"] for d in msrc.DEFAULTS}
+        seen = dict(getattr(self.cfg, "music_source_seen", {}) or {})
+        on = dict(getattr(self.cfg, "music_source_on", {}) or {})
+        drop = [k for k in seen if k not in known]
+        for k in drop:
+            seen.pop(k, None)
+            on.pop(k, None)
+        self.cfg.music_source_seen = seen
+        self.cfg.music_source_on = on
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        self._rebuild_sources()
+        self.win.toast("已清空 %d 条未分类记录" % len(drop), True)
+
     def _nee_takeover(self) -> None:
         hub = getattr(self.win, "music_hub", None)
         if hub is None:
@@ -6018,7 +6168,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "QListWidget::item { height:36px; padding-left:16px; }"
             "QListWidget::item:selected { background:#152129; color:#37e6cd; }"
         )
-        for name in ("通用", "热键", "显示", "外观", "音频", "音乐", "高级", "游戏模式", "版本与更新"):
+        for name in ("通用", "热键", "显示", "通知", "外观", "音频", "音乐", "高级", "游戏模式", "版本与更新"):
             self.nav.addItem(name)
         body.addWidget(self.nav)
 
@@ -6041,14 +6191,15 @@ class SettingsDialog(QtWidgets.QDialog):
         page_general, lay_general = _mk_page()
         page_hotkey, lay_hotkey = _mk_page()
         page_display, lay_display = _mk_page()
+        page_notice, lay_notice = _mk_page()
         page_skin, lay_skin = _mk_page()
         page_audio, lay_audio = _mk_page()
         page_music, lay_music = _mk_page()
         page_adv, lay_adv = _mk_page()
         page_version, lay_version = _mk_page()
         page_gm, lay_gm = _mk_page()
-        for sc in (page_general, page_hotkey, page_display, page_skin, page_audio,
-                   page_music, page_adv, page_gm, page_version):
+        for sc in (page_general, page_hotkey, page_display, page_notice, page_skin,
+                   page_audio, page_music, page_adv, page_gm, page_version):
             self.stack.addWidget(sc)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         # 这一栏也是玻璃窗里的透明页，换页同样整块重画，免得上一层留影
@@ -6342,6 +6493,66 @@ class SettingsDialog(QtWidgets.QDialog):
         hint_audio.setWordWrap(True)
         lay.addWidget(hint_audio)
 
+        # ---------- 通知 ----------
+        layn = lay_notice
+        tip_noti = QtWidgets.QLabel(
+            "三档：轻提示在屏幕左上角飘一下，软件最小化在托盘里也看得见；"
+            "重要提示弹系统通知并点亮托盘角标（数据安全相关的会常驻，关窗口也在）；"
+            "关闭就不提。前台是全屏程序时一律只亮角标，不弹任何东西。"
+        )
+        tip_noti.setObjectName("Small")
+        tip_noti.setWordWrap(True)
+        layn.addWidget(tip_noti)
+
+        row_pre = QtWidgets.QHBoxLayout()
+        row_pre.setSpacing(8)
+        lab_pre = QtWidgets.QLabel("预设")
+        row_pre.addWidget(lab_pre)
+        for pname in ncat.PRESET_NAMES:
+            b_pre = QtWidgets.QPushButton(pname)
+            b_pre.setObjectName("Mini")
+            b_pre.setToolTip("一次把下面所有项改成这套；之后还能单独调")
+            b_pre.clicked.connect(
+                lambda _c=False, n=pname: self._apply_notify_preset(n))
+            row_pre.addWidget(b_pre)
+        row_pre.addStretch(1)
+        layn.addLayout(row_pre)
+
+        self._noti_boxes = {}
+        for gid, gname, gdesc in ncat.GROUPS:
+            rows_n = ncat.items_of(gid)
+            if not rows_n:
+                continue
+            layn.addWidget(self._group(gname))
+            tip_g = QtWidgets.QLabel(gdesc)
+            tip_g.setObjectName("Small")
+            tip_g.setWordWrap(True)
+            layn.addWidget(tip_g)
+            grid_n = QtWidgets.QGridLayout()
+            grid_n.setHorizontalSpacing(14)
+            grid_n.setVerticalSpacing(3)
+            for i, row_n in enumerate(rows_n):
+                key_n, _g, name_n, _dflt, desc_n = row_n
+                cell = QtWidgets.QHBoxLayout()
+                cell.setSpacing(6)
+                lab_n = QtWidgets.QLabel(name_n)
+                lab_n.setToolTip(desc_n or name_n)
+                lab_n.setMinimumWidth(150)
+                cell.addWidget(lab_n)
+                box_n = QtWidgets.QComboBox()
+                for lv in ncat.LEVELS:
+                    box_n.addItem(ncat.LEVEL_TEXT[lv], lv)
+                box_n.setCurrentIndex(max(0, box_n.findData(self._notify_level(key_n))))
+                box_n.setToolTip(desc_n or name_n)
+                box_n.currentIndexChanged.connect(
+                    lambda _i, k=key_n, b=box_n: self._on_notify_level(k, b.currentData()))
+                cell.addWidget(box_n)
+                self._noti_boxes[key_n] = box_n
+                wcell = QtWidgets.QWidget()
+                wcell.setLayout(cell)
+                grid_n.addWidget(wcell, i // 2, i % 2)
+            layn.addLayout(grid_n)
+
         # ---------- 音乐 ----------
         lay = lay_music
         tip_music = QtWidgets.QLabel(
@@ -6414,6 +6625,38 @@ class SettingsDialog(QtWidgets.QDialog):
         hint_nee.setObjectName("Small")
         hint_nee.setWordWrap(True)
         lay.addWidget(hint_nee)
+
+        # ---------- 播放来源名单 ----------
+        lay.addWidget(self._group("播放来源"))
+        tip_src = QtWidgets.QLabel(
+            "勾上的才算音乐：参与独占、能抢主角、进音乐卡片。没勾的一律不管 —— "
+            "放视频时既不会被暂停，也不会把正在放的歌顶下去。"
+            "名单里没有的客户端会落到「未分类」，默认不管；勾上就按音乐对待。"
+        )
+        tip_src.setObjectName("Small")
+        tip_src.setWordWrap(True)
+        lay.addWidget(tip_src)
+
+        self._src_list = QtWidgets.QVBoxLayout()
+        self._src_list.setSpacing(2)
+        lay.addLayout(self._src_list)
+
+        row_src = QtWidgets.QHBoxLayout()
+        row_src.setSpacing(8)
+        btn_src_scan = QtWidgets.QPushButton("重新扫一遍")
+        btn_src_scan.setObjectName("Mini")
+        btn_src_scan.setToolTip("重新读一次名单和已发现的客户端，不改任何设置")
+        btn_src_scan.clicked.connect(self._rebuild_sources)
+        row_src.addWidget(btn_src_scan)
+        btn_src_clear = QtWidgets.QPushButton("清空未分类")
+        btn_src_clear.setObjectName("Mini")
+        btn_src_clear.setToolTip("把自动记下的未分类条目删掉；下次见到会重新记进来")
+        btn_src_clear.clicked.connect(self._clear_unknown_sources)
+        row_src.addWidget(btn_src_clear)
+        row_src.addStretch(1)
+        lay.addLayout(row_src)
+
+        self._rebuild_sources()
 
         self._nee_timer = QtCore.QTimer(self)
         self._nee_timer.setInterval(1500)
@@ -8416,7 +8659,7 @@ class EqCard(QtWidgets.QFrame):
             return
         ok, msg = apo.write_profiles(profs, extras)
         if not ok:
-            self.win.toast("写均衡器配置失败：" + msg, False)
+            self.win.notify("audio.eq_fail", "写均衡器配置失败", str(msg)[:60], warn=True)
             log.warning("均衡器写入失败：%s", msg)
 
     # ---------- 界面 ----------
@@ -10324,13 +10567,16 @@ class AutoClickWindow(QtWidgets.QWidget):
         self._gate = _t
         if self.clicker.is_running:
             self.clicker.stop()
-            self.win.toast("连点已停")
+            self.win.notify("input.click", "连点已停", "")
         else:
             ok, msg = self.clicker.start(
                 str(self.cmb_btn.currentData() or "left"),
                 float(self.cmb_cps.currentData() or 10),
             )
-            self.win.toast(msg[:70], ok)
+            if ok:
+                self.win.notify("input.click", "连点已开", msg[:60])
+            else:
+                self.win.notify("input.click_err", "连点开不起来", msg[:60], warn=True)
             if not ok:
                 self.badge.setText(msg[:42])
                 self.badge.setStyleSheet("color:#ff6b6b; font-size:11px;")
@@ -10357,7 +10603,7 @@ class AutoClickWindow(QtWidgets.QWidget):
         if self.clicker.is_running:
             self.clicker.stop()
             try:
-                self.win.toast("连点已停（窗口关了）")
+                self.win.notify("input.click", "连点已停", "窗口关了，不再点了")
             except Exception:  # noqa: BLE001
                 pass
         event.accept()
@@ -10853,12 +11099,12 @@ class ToolsCard(QtWidgets.QFrame):
     def _on_lan_push(self, text: str) -> None:
         """手机发过来的文字写进 Windows 剪贴板。"""
         if not getattr(self.win.cfg, "clip_enabled", True):
-            self.win.toast("剪贴板在设置里关掉了，先打开再发", False)
+            self.win.notify("phone.clip", "剪贴板在设置里关掉了", "先打开再发", warn=True)
             return
         self._clip_mute_until = time.time() + 0.9  # 挡掉这次写入引起的 dataChanged
         QtWidgets.QApplication.clipboard().setText(text)
         self.lan.set_text(text)  # 主动记一条，手机端刷出来就知道"我刚发的到了"
-        self.win.toast("手机发来一段文字，已写进剪贴板", True)
+        self.win.notify("phone.clip", "手机发来一段文字", "已写进剪贴板")
 
     def _sync_clip(self) -> None:
         tile = getattr(self.win, "tile_clip", None)
@@ -12146,7 +12392,11 @@ class AutomationDialog(QtWidgets.QDialog):
 # 主窗口
 # ---------------------------------------------------------------------------
 class AudioOSD(QtWidgets.QWidget):
-    """切音频时左上角飘一下的小卡片：不抢焦点、鼠标能穿过去、2 秒自己消失。"""
+    """屏幕左上角飘一下的小卡片：不抢焦点、鼠标能穿过去、几秒自己消失。
+
+    原来是切音频专用的，现在当通用浮层用：标题 + 一行内容 + 可选图标。
+    `show_device()` 保留原行为（切音频那条路），别的提示走 `show()`。
+    """
 
     def __init__(self):
         super().__init__(
@@ -12160,6 +12410,7 @@ class AudioOSD(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+        self._warn = False
 
         self._slide = QtCore.QPropertyAnimation(self, b"pos", self)
         self._slide.setDuration(200)
@@ -12174,6 +12425,7 @@ class AudioOSD(QtWidgets.QWidget):
         lay.setSpacing(12)
         self.icon = QtWidgets.QLabel()
         self.icon.setFixedSize(34, 34)
+        self.icon.hide()
         lay.addWidget(self.icon)
 
         col = QtWidgets.QVBoxLayout()
@@ -12182,6 +12434,7 @@ class AudioOSD(QtWidgets.QWidget):
         self.title.setStyleSheet("color:#5fd9c8;font-size:10pt;font-weight:600;")
         self.name = QtWidgets.QLabel("")
         self.name.setStyleSheet("color:#eaf8f6;font-size:12pt;font-weight:700;")
+        self.name.setWordWrap(False)
         col.addWidget(self.title)
         col.addWidget(self.name)
         lay.addLayout(col)
@@ -12192,14 +12445,31 @@ class AudioOSD(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         r = self.rect().adjusted(1, 1, -1, -1)
         p.setBrush(QtGui.QColor(11, 19, 23, 235))
-        p.setPen(QtGui.QPen(QtGui.QColor(35, 226, 200, 165), 1.6))
+        p.setPen(QtGui.QPen(
+            QtGui.QColor(255, 122, 102, 190) if self._warn
+            else QtGui.QColor(35, 226, 200, 165), 1.6))
         p.drawRoundedRect(r, 12, 12)
         p.end()
 
-    def show_device(self, name: str, warn: bool = False) -> None:
-        self.name.setText(name)
-        self.icon.setPixmap(audio_icon_pixmap(name, 34, warn=warn).pixmap(34, 34))
-        self.title.setText("切换失败" if warn else "输出已切换")
+    # ---- 通用入口
+    def flash(self, title: str, sub: str = "", warn: bool = False,
+              sticky: bool = False, icon=None, hold_ms: int = 0) -> None:
+        """飘一条提示。`sticky` 多停几秒，用来兜「看一眼就没了」的那类。
+
+        界面上没有任何可点的东西（鼠标穿透），所以 sticky 不是无限驻留 ——
+        真正的待办由托盘角标挂着，这里只是把人叫住。
+        """
+        self._warn = bool(warn)
+        self.title.setText(title or "提示")
+        self.title.setStyleSheet(
+            "color:#ffb4a2;font-size:10pt;font-weight:600;" if warn
+            else "color:#5fd9c8;font-size:10pt;font-weight:600;")
+        self.name.setText(sub or "")
+        if icon is not None:
+            self.icon.setPixmap(icon.pixmap(34, 34))
+            self.icon.show()
+        else:
+            self.icon.hide()
 
         scr = QtWidgets.QApplication.screenAt(QtGui.QCursor.pos())
         if scr is None:
@@ -12220,7 +12490,12 @@ class AudioOSD(QtWidgets.QWidget):
         self._fade.setEndValue(1.0)
         self._slide.start()
         self._fade.start()
-        self._timer.start(2000)
+        self._timer.start(int(hold_ms or (4200 if sticky else 2000)))
+
+    def show_device(self, name: str, warn: bool = False) -> None:
+        self.flash(
+            "切换失败" if warn else "输出已切换", name, warn=warn,
+            icon=audio_icon_pixmap(name, 34, warn=warn))
 
     def _fade_out(self) -> None:
         self._fade.stop()
@@ -12711,6 +12986,15 @@ class MacroDialog(QtWidgets.QDialog):
         self._reload()
 
     # ---------------------------------------------------------------- 录制
+    def _tell(self, key: str, title: str, sub: str = "", warn: bool = False) -> None:
+        """宏窗口多半被游戏挡着，状态得往外递一手。"""
+        fn = getattr(self.parent(), "notify", None)
+        if callable(fn):
+            try:
+                fn(key, title, sub, warn=warn)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _record(self) -> None:
         if self.player is not None and self.player.is_running():
             self.status.setText("正在回放，先停一下再录")
@@ -12724,6 +13008,7 @@ class MacroDialog(QtWidgets.QDialog):
         self.b_rec.setText("■ 停止录制")
         self.b_play.setEnabled(False)
         self.status.setText("录制中…去游戏里做你的操作，做完按 F12（或点这个按钮）停")
+        self._tell("input.macro", "宏录制开始", "做完按 F12 停")
 
     def _save(self) -> None:
         if self.rec is None or not self.rec.events:
@@ -12837,8 +13122,10 @@ class MacroDialog(QtWidgets.QDialog):
                     f"录到了：{macro.describe(self.rec.events)} —— 起个名字点「保存这段录制」，或直接点「回放」")
                 if self.name_edit.text().strip() == "" and self.macro_box.currentData() == "":
                     self.name_edit.setText("")
+                self._tell("input.macro", "宏录制结束", f"抓到 {n} 个动作，等起个名")
             else:
                 self.status.setText("一个动作都没抓到。是不是没在游戏里操作，或者只按了 F12？")
+                self._tell("input.macro", "宏录制没抓到动作", "回窗口再试一次", warn=True)
         if self.player is not None and not self.player.is_running() and not self._play_done:
             self._play_done = True
             self.status.setText(self.player.msg or ("回放结束" if self.player.status == "done" else "回放停了"))
@@ -17012,6 +17299,15 @@ class MainWindow(QtWidgets.QWidget):
         # 切音频时的左上角提示（顶层小窗，鼠标能穿过去）
         self.audio_osd = AudioOSD()
         self.audio_tray = None
+        # 提示落点判定：窗口看不见时该走哪条通道
+        self.notifier = ntf.Notifier()
+
+        # 录屏看门狗：断了、录太久，这两件事人在游戏里看不见
+        self._rec_was = False
+        self._rec_told_long = False
+        self._rec_watch_timer = QtCore.QTimer(self)
+        self._rec_watch_timer.timeout.connect(self._rec_watch)
+        self._rec_watch_timer.start(5000)
 
         self.toast_label = QtWidgets.QLabel("关闭窗口会收进托盘，工具不会被关掉。")
         self.toast_label.setObjectName("Hint")
@@ -18129,17 +18425,10 @@ class MainWindow(QtWidgets.QWidget):
             target_desc = f"{tw} × {th}"
 
         if ok:
-            self.toast(f"已切换到 {target_desc}")
+            self.notify("disp.ok", f"已切换到 {target_desc}", "")
             log.info("分辨率切换成功 -> %s", target_desc)
-            if self.tray is not None and not self.isVisible():
-                self.tray.showMessage(
-                    APP_NAME,
-                    f"已切换到 {target_desc}",
-                    QtWidgets.QSystemTrayIcon.Information,
-                    2000,
-                )
         else:
-            self.toast(f"切换失败：{msg}", False)
+            self.notify("disp.fail", f"切换失败：{target_desc}", str(msg)[:60], warn=True)
             log.warning("分辨率切换失败 %s code=%s %s", target_desc, code, msg)
             if code == display.DISP_CHANGE_BADMODE:
                 QtWidgets.QMessageBox.warning(
@@ -18153,13 +18442,13 @@ class MainWindow(QtWidgets.QWidget):
     def restore_native(self) -> None:
         nw, nh, _ = self.cfg.native
         if not self.cfg.has_native():
-            self.toast("还没有记录原生分辨率", False)
+            self.notify("disp.fail", "还没有记录原生分辨率", "先切一次让它记住", warn=True)
             return
         ok, code, msg = display.set_resolution(nw, nh)
         if ok:
-            self.toast(f"已恢复原生 {nw} × {nh}")
+            self.notify("disp.ok", f"已恢复原生 {nw} × {nh}", "")
         else:
-            self.toast(f"恢复失败：{msg}", False)
+            self.notify("disp.fail", "恢复原生失败", str(msg)[:60], warn=True)
         QTimer.singleShot(900, self.refresh_resolution)
 
     # ------------------------------------------------------------ 全还原
@@ -18480,8 +18769,7 @@ class MainWindow(QtWidgets.QWidget):
                 err = bytes(p.readAllStandardError()).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             err = ""
-        self.toast("scrcpy 起不来：" + scrcpy_tool.explain(err), False)
-
+        self.notify("phone.cast", "scrcpy 起不来", scrcpy_tool.explain(err), warn=True)
     def _cast_exited(self, code: int = 0, _status=None) -> None:
         err = ""
         try:
@@ -18493,9 +18781,9 @@ class MainWindow(QtWidgets.QWidget):
         self.cast_proc = None
         self._refresh_cast_tile()
         if code == 0 and not (err or "").strip():
-            self.toast("投屏窗口已关闭")
+            self.notify("phone.cast", "投屏窗口已关闭", "")
         else:
-            self.toast("投屏断开了：" + scrcpy_tool.explain(err), False)
+            self.notify("phone.cast", "投屏断开了", scrcpy_tool.explain(err), warn=True)
         d = getattr(self, "cast_dialog", None)
         if d is not None:
             try:
@@ -19867,6 +20155,68 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    # ------------------------------------------------------------------
+    # 提示统一入口
+    # ------------------------------------------------------------------
+    def notify(self, key: str, title: str, sub: str = "", warn: bool = False,
+               sticky=None) -> str:
+        """按设置里的档位决定这条提示落在哪，返回落点。
+
+        业务代码一律走这里，不要再自己调 toast() 或 showMessage() ——
+        否则设置里那些开关管不住它。四种落点：浮层 / 岛内 / 系统通知 / 只亮角标。
+        """
+        lv = ncat.level_of(key, dict(getattr(self.cfg, "notify_levels", {}) or {}))
+        if sticky is None:
+            sticky = ncat.is_sticky(key, lv)
+        crit = ncat.is_critical(key)
+        try:
+            visible = bool(self.isVisible()) and not self.isMinimized()
+        except Exception:  # noqa: BLE001
+            visible = False
+        try:
+            where = self.notifier.place(lv, key=key, window_visible=visible)
+        except Exception:  # noqa: BLE001
+            where = ntf.LEVEL_INLINE
+
+        if where == ntf.LEVEL_OFF:
+            return where
+        if where == ntf.LEVEL_OSD:
+            try:
+                self.audio_osd.flash(title, sub, warn=warn, sticky=sticky)
+            except Exception:  # noqa: BLE001
+                pass
+        elif where == ntf.LEVEL_INLINE:
+            self.toast(("%s：%s" % (title, sub)) if (title and sub) else (title or sub),
+                       not warn)
+        elif where == ntf.LEVEL_NOTIFY:
+            self._tray_notify(title, sub, crit)
+        else:  # 角标
+            tray = getattr(self, "tray", None)
+            if tray is not None:
+                try:
+                    tray.set_badge(critical=crit,
+                                   text=("%s：%s" % (title, sub)) if sub else title)
+                except Exception:  # noqa: BLE001
+                    pass
+        return where
+
+    def _tray_notify(self, title: str, sub: str, critical: bool = False) -> None:
+        """系统通知走托盘气泡。拿不到托盘就退成浮层，别把话咽掉。"""
+        tray = getattr(self, "tray", None)
+        body = "%s：%s" % (title, sub) if (title and sub) else (title or sub)
+        if tray is not None:
+            try:
+                tray.set_badge(critical=critical, text=body)
+                tray.showMessage(title or APP_NAME, sub or "",
+                                 app_icon(), int(12000 if critical else 6000))
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.audio_osd.flash(title, sub, warn=True, sticky=critical)
+        except Exception:  # noqa: BLE001
+            pass
+
     def toast(self, msg: str, ok: bool = True) -> None:
         """提示统一上岛：就走游戏模式那一条，在窗口自己顶部中间。
 
@@ -20057,7 +20407,7 @@ class MainWindow(QtWidgets.QWidget):
             path = capture.save_pixmap(pixmap, label)
         except Exception as exc:  # noqa: BLE001
             path = None
-            self.toast("截图失败：" + str(exc)[:40], False)
+            self.notify("shot.fail", "截图失败", str(exc)[:40], warn=True)
         if getattr(self, "_shot_restore", False):
             self.show()
             self._shot_restore = False
@@ -20093,7 +20443,20 @@ class MainWindow(QtWidgets.QWidget):
     def on_remote_action(self, cmd: str) -> None:
         """手机按了遥控按钮：game / shot / replay / record 四条走同一入口。"""
         cmd = str(cmd or "").strip().lower()
+        _PHONE_TEXT = {
+            "game": "手机切了游戏模式",
+            "shot": "手机要电脑截一张",
+            "replay": "手机要存最近 10 分钟",
+            "record": "手机开关了录屏",
+        }
         try:
+            if cmd in ("shot",):
+                self.notify("phone.shot", _PHONE_TEXT[cmd], "电脑这边正在做")
+            elif cmd == "record":
+                self.notify("phone.rec", _PHONE_TEXT[cmd], "电脑这边正在做")
+            else:
+                # game / replay 以及以后新加的都归到通用动作
+                self.notify("phone.action", _PHONE_TEXT.get(cmd, "手机下发了指令"), cmd)
             if cmd == "game":
                 self.set_game_mode(not bool(getattr(self, "_gm_on", False)))
             elif cmd == "shot":
@@ -20104,7 +20467,7 @@ class MainWindow(QtWidgets.QWidget):
                 self.toggle_record()
         except Exception as exc:  # noqa: BLE001
             try:
-                self.toast("手机遥控没做成：" + str(exc)[:60], False)
+                self.notify("phone.action", "手机遥控没做成", str(exc)[:60], warn=True)
             except Exception:  # noqa: BLE001
                 pass
         self.push_lan_acts()
@@ -20114,6 +20477,7 @@ class MainWindow(QtWidgets.QWidget):
 
         前台就是燧镜自己时先藏起来再截，不然截回来一张自己的界面没意义。
         """
+        self.notify("phone.shot", "手机要电脑截一张", "电脑这边正在做")
         try:
             mine = int(self.winId() or 0) if self.isVisible() else 0
             if mine and ime.fg_hwnd() == mine:
@@ -20130,7 +20494,7 @@ class MainWindow(QtWidgets.QWidget):
             path = capture.save_pixmap(pixmap, label)
         except Exception as exc:  # noqa: BLE001
             path = None
-            self.toast("截图失败：" + str(exc)[:40], False)
+            self.notify("shot.fail", "截图失败", str(exc)[:40], warn=True)
         self._after_shot(path)
 
     def shot_region(self) -> None:
@@ -20138,7 +20502,7 @@ class MainWindow(QtWidgets.QWidget):
         try:
             pixmap, geo = capture.grab_screen()
         except Exception as exc:  # noqa: BLE001
-            self.toast("截图失败：" + str(exc)[:40], False)
+            self.notify("shot.fail", "截图失败", str(exc)[:40], warn=True)
             return
         self._shot_restore = self.isVisible()
         if self._shot_restore:
@@ -20162,15 +20526,14 @@ class MainWindow(QtWidgets.QWidget):
     def _region_done(self, pixmap, rect) -> None:
         path = capture.save_pixmap(pixmap, f"区域{rect.width()}x{rect.height()}")
         self._region_cancel()
-        self._after_shot(path)
+        self._after_shot(path, "shot.region")
 
     def shot_delayed(self) -> None:
         """3 秒后抓前台窗口，用来截游戏。"""
         self._shot_restore = self.isVisible()
         if self._shot_restore:
             self.hide()
-        if self.tray is not None:
-            self.tray.showMessage(APP_NAME, "3 秒后截取当前窗口…")
+        self.notify("shot.delay", "3 秒后截取当前窗口", "先让开，别挡着")
         QTimer.singleShot(3000, self._shot_foreground_now)
 
     def _shot_foreground_now(self) -> None:
@@ -20180,7 +20543,7 @@ class MainWindow(QtWidgets.QWidget):
             self.show()
             self._shot_restore = False
         if path is None:
-            self.toast("没抓到前台窗口，换个目标再试", False)
+            self.notify("shot.fail", "没抓到前台窗口", "换个目标再试", warn=True)
         self._after_shot(path)
 
     def _refresh_badge(self) -> None:
@@ -20208,12 +20571,10 @@ class MainWindow(QtWidgets.QWidget):
         lbl.setText(txt)
         lbl.show()
 
-    def _after_shot(self, path) -> None:
+    def _after_shot(self, path, key: str = "shot.full") -> None:
         if path is None:
             return
-        self.toast("截图已保存：" + path.name)
-        if self.tray is not None:
-            self.tray.showMessage(APP_NAME, "已保存 " + path.name)
+        self.notify(key, "截图已保存", path.name)
         # 顺手塞给手机端：文件页最近 5 张，缩略图 + 点开存原图
         lan = getattr(getattr(self, "tools_card", None), "lan", None)
         if lan is not None:
@@ -20223,25 +20584,74 @@ class MainWindow(QtWidgets.QWidget):
                 pass
 
     # ------------------------------------------------------------ 录屏
+    def _disk_guard(self, root, need_gb: float = 2.0) -> bool:
+        """开录 / 开回放前看一眼目标盘。
+
+        盘满了录出来的是坏文件，比"没开始录"更糟，所以宁可不让开。
+        """
+        try:
+            free = shutil.disk_usage(str(root)).free / 1024 ** 3
+        except OSError:
+            return True
+        if free >= need_gb:
+            return True
+        self.notify("sys.disk", "磁盘空间不够", f"{root} 只剩 {free:.1f} GB", warn=True)
+        return False
+
+    def _rec_watch(self) -> None:
+        """录屏看门狗，5 秒看一眼。
+
+        两种情况必须往外说：录到一半自己断了（编码器或设备掉了），
+        以及一录半小时还没停 —— 这两件事人在游戏里都看不见。
+        """
+        rec = getattr(self, "recorder", None)
+        if rec is None:
+            return
+        try:
+            on = bool(rec.is_recording)
+        except Exception:  # noqa: BLE001
+            return
+        if on and not self._rec_was:
+            self._rec_told_long = False
+        if self._rec_was and not on:
+            # 自己按停的会把按钮改回去；按钮还是"停止"说明不是人停的
+            try:
+                idle = self.rec_btn.text() == "停止"
+            except Exception:  # noqa: BLE001
+                idle = False
+            if idle:
+                try:
+                    self.rec_btn.setText("开始录屏")
+                except Exception:  # noqa: BLE001
+                    pass
+                self.notify("rec.broken", "录制中断了", "编码器或设备掉了，看日志", warn=True)
+        if on and not self._rec_told_long:
+            try:
+                if rec.elapsed() >= 30 * 60:
+                    self._rec_told_long = True
+                    self.notify("rec.long", "已经录了 30 分钟", "别忘了停，文件会很大")
+            except Exception:  # noqa: BLE001
+                pass
+        self._rec_was = on
+
     def toggle_record(self) -> None:
         if self.recorder.is_recording:
             path = self.recorder.stop()
             self.rec_btn.setText("开始录屏")
             if path is not None:
-                self.toast(f"录像已保存：{path.name}")
-                if self.tray is not None:
-                    self.tray.showMessage(APP_NAME, "录像已保存 " + path.name)
+                self.notify("rec.stop", "录像已保存", path.name)
             else:
-                self.toast("录像已停止")
+                self.notify("rec.stop", "录像已停止", "这次没生成文件", warn=True)
         else:
+            if not self._disk_guard(capture.media_root()):
+                self.push_lan_acts()
+                return
             ok, msg = self.recorder.start()
             if ok:
                 self.rec_btn.setText("停止")
-                self.toast("开始录屏，再按一次停止")
-                if self.tray is not None:
-                    self.tray.showMessage(APP_NAME, "开始录屏")
+                self.notify("rec.start", "开始录屏", "再按一次停止")
             else:
-                self.toast(msg[:60], False)
+                self.notify("rec.fail", "录屏启动失败", msg[:60], warn=True)
         self.push_lan_acts()  # 手机页那个「开始/停止录屏」按钮跟着对齐
 
     # ------------------------------------------------------------ 回放
@@ -20449,13 +20859,16 @@ class MainWindow(QtWidgets.QWidget):
         self._ac_gate = _t
         if self.clicker.is_running:
             self.clicker.stop()
-            self.toast("连点已停")
+            self.notify("input.click", "连点已停", "")
         else:
             ok, msg = self.clicker.start(
                 str(getattr(self, "ac_btn_key", "left")),
                 float(getattr(self, "ac_cps", 10)),
             )
-            self.toast(msg[:70], ok)
+            if ok:
+                self.notify("input.click", "连点已开", msg[:60])
+            else:
+                self.notify("input.click_err", "连点开不起来", msg[:60], warn=True)
             if ok and nudge is not None:
                 _nudge_off(nudge)
         self._refresh_click_tiles()
@@ -20468,7 +20881,7 @@ class MainWindow(QtWidgets.QWidget):
         if clicker.is_running:
             clicker.stop()
             if not quiet:
-                self.toast("连点已停")
+                self.notify("input.click", "连点已停", "")
         self._refresh_click_tiles()
 
     def set_ac_btn(self, key: str) -> None:
@@ -20508,7 +20921,7 @@ class MainWindow(QtWidgets.QWidget):
         if self.replay.is_running:
             self.replay.stop()
             self.replay_btn.setText("回放")
-            self.toast("回放缓冲已关闭")
+            self.notify("replay.off", "回放缓冲已关闭", "关了就存不下刚才那段")
         else:
             root = None
             if getattr(self.cfg, "replay_dir", ""):
@@ -20520,25 +20933,25 @@ class MainWindow(QtWidgets.QWidget):
             ok, msg = self.replay.start()
             if ok:
                 self.replay_btn.setText("回放 ●")
-                self.toast(
-                    f"回放缓冲已开启，保留最近 12 分钟（上限 "
-                    f"{getattr(self.cfg, 'replay_max_gb', 5)} GB）"
-                )
+                self.notify(
+                    "replay.on", "回放缓冲已开启",
+                    f"保留最近 12 分钟（上限 "
+                    f"{getattr(self.cfg, 'replay_max_gb', 5)} GB）")
             else:
-                self.toast(msg[:60], False)
+                self.notify("replay.fail", "回放缓冲开不起来", msg[:60], warn=True)
 
     def save_replay(self) -> None:
         if not self.replay.is_running:
-            self.toast("先开启回放缓冲，才有画面可存", False)
+            self.notify("replay.save", "先开启回放缓冲", "才有画面可存", warn=True)
             return
         if self._replay_worker is not None and self._replay_worker.isRunning():
-            self.toast("上一次还在合成，稍等一下", False)
+            self.notify("replay.save", "上一次还在合成", "稍等一下", warn=False)
             return
         if self.replay.buffered_seconds() < 15:
-            self.toast("缓冲才刚开始，等十几秒再存", False)
+            self.notify("replay.save", "缓冲才刚开始", "等十几秒再存", warn=False)
             return
 
-        self.toast("正在合成最近 10 分钟…")
+        self.notify("replay.save", "正在合成最近 10 分钟", "好了会再说一声")
         worker = _ReplaySaver(self.replay, 10, self)
         self._replay_worker = worker
         worker.done.connect(self._on_replay_saved)
@@ -20547,11 +20960,9 @@ class MainWindow(QtWidgets.QWidget):
     def _on_replay_saved(self, ok: bool, msg: str) -> None:
         if ok:
             name = Path(msg).name
-            self.toast("回放已保存：" + name)
-            if self.tray is not None:
-                self.tray.showMessage(APP_NAME, "回放已保存 " + name)
+            self.notify("replay.save", "回放已保存", name)
         else:
-            self.toast(msg[:70], False)
+            self.notify("replay.fail", "回放没存下来", msg[:70], warn=True)
 
     # ------------------------------------------------------------ 帧率悬浮窗
     def set_fps_enabled(self, on: bool) -> None:
@@ -21223,16 +21634,16 @@ class MainWindow(QtWidgets.QWidget):
     def toggle_audio_output(self) -> None:
         want, name, err = self.audio_switch_target()
         if not want:
-            self.toast(name or "切换不了", False)
+            self.notify("audio.ab", "切换不了", name or "先到设置里选两个设备", warn=True)
             self.audio_osd.show_device(name or "切换不了", warn=True)
             return
         ok, msg = audioout.set_default_render(want)
         if not ok:
-            self.toast("切换失败：" + (msg or "未知原因"), False)
+            self.notify("audio.ab", "切换失败", msg or "未知原因", warn=True)
             self.audio_osd.show_device("切换失败", warn=True)
             return
         self._log_auto(f"音频输出 → {name}")
-        self.toast(f"输出：{name}")
+        # 设备名交给浮层，软件内不再重复一遍
         self.audio_osd.show_device(name)
         self.refresh_audio_tray()
         self._rebind_music_output()
@@ -21270,7 +21681,7 @@ class MainWindow(QtWidgets.QWidget):
     def switch_audio_to(self, key: str) -> None:
         did = (getattr(self.cfg, key, "") or "").strip()
         if not did:
-            self.toast("这个设备位还没选设备", False)
+            self.notify("audio.ab", "这个设备位还没选设备", "", warn=True)
             return
         name = ""
         for dev_id, dev_name in self._audio_devices():
@@ -21278,16 +21689,16 @@ class MainWindow(QtWidgets.QWidget):
                 name = dev_name
                 break
         if not name:
-            self.toast("没找到那个设备（可能拔了或没开机）", False)
+            self.notify("audio.ab", "没找到那个设备", "可能拔了或没开机", warn=True)
             return
         ok, msg = audioout.set_default_render(did)
         if ok:
-            self.toast(f"输出：{name}")
+            self.notify("audio.ab", "输出：" + name, "")
             self.audio_osd.show_device(name)
             self.refresh_audio_tray()
             self._rebind_music_output()
         else:
-            self.toast("切换失败：" + (msg or "未知原因"), False)
+            self.notify("audio.ab", "切换失败", msg or "未知原因", warn=True)
 
     def set_audio_slot(self, key: str, device_id) -> None:
         other = "audio_b" if key == "audio_a" else "audio_a"
@@ -21711,13 +22122,8 @@ class MainWindow(QtWidgets.QWidget):
                 self.hotkey_actual[key] = actual
         self._update_hotkey_hint()
         if notes:
-            msg = "；".join(notes)
-            self.toast("热键：" + msg, False)
-            tray = getattr(self, "tray", None)
-            if tray is not None:
-                tray.showMessage(
-                    "热键冲突", msg, QtWidgets.QSystemTrayIcon.Warning, 6000
-                )
+            # 多条合并成一条：启动时一次冲突可能牵扯好几个键
+            self.notify("sys.hotkey", "热键没按原样生效", "；".join(notes)[:120], warn=True)
 
     def set_hotkey_on(self, key: str, on: bool) -> None:
         """单个热键的开关：只影响这一个。"""
@@ -21895,6 +22301,53 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         self.menu.aboutToShow.connect(self.rebuild)
         self.activated.connect(self._on_activate)
         self.setToolTip(APP_NAME)
+        self._badge = ""
+        self._pending: list = []
+
+    # ---- 托盘角标：全屏静默时唯一的落点，也用来兜"通知一闪而过没看见"
+    def set_badge(self, critical: bool = False, text: str = "") -> None:
+        try:
+            side = 64
+            pm = app_icon().pixmap(side, side)
+            if pm.isNull():
+                pm = QtGui.QPixmap(side, side)
+                pm.fill(QtCore.Qt.transparent)
+            p = QtGui.QPainter(pm)
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            d = 22 if critical else 15
+            x, y = side - d - 1, 1
+            p.setBrush(QtGui.QColor(255, 86, 74) if critical
+                       else QtGui.QColor(255, 178, 74))
+            p.setPen(QtGui.QPen(QtGui.QColor(10, 14, 18), 2))
+            p.drawEllipse(x, y, d, d)
+            p.end()
+            self.setIcon(QtGui.QIcon(pm))
+            self._badge = "critical" if critical else "normal"
+            if text:
+                self._pending.append(text)
+                del self._pending[:-4]
+            self._update_badge_tip()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def clear_badge(self) -> None:
+        self._badge = ""
+        self._pending = []
+        try:
+            self.setIcon(app_icon())
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.setToolTip(APP_NAME)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _update_badge_tip(self) -> None:
+        try:
+            head = "有 %d 条提示没看" % len(self._pending) if self._pending else "有提示"
+            self.setToolTip(APP_NAME + "  ·  " + head + "\n" + "\n".join(self._pending))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_activate(self, reason) -> None:
         if reason == QtWidgets.QSystemTrayIcon.Context:
