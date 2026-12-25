@@ -75,8 +75,14 @@ def main() -> int:
     video = src("smtc", "Bilibili.Desktop", "哔哩哔哩", peak=0.95)
     music = src("smtc", "QQMusic.exe", "QQ 音乐", peak=0.15)
     check("视频更响也不抢主角", Hub._pick([video, music])["sid"], music["sid"])
-    check("只有视频时轮到视频", Hub._pick([video])["sid"], video["sid"])
+    check("只有视频时不上岛", Hub._pick([video]), {})
     check("都没在放 → 空", Hub._pick([dict(video, playing=False)]), {})
+    # 游戏、语音软件音它也一样：名单外的一律不上岛。javaw.exe 是 JAVA 通用外壳，
+    # 我的世界跑在上面，以前会显示成"Minecraft* 26.3"。
+    game = src("proc", "javaw.exe", "javaw.exe", peak=0.6)
+    check("我的世界不出台", Hub._pick([game]), {})
+    check("游戏更响也压不过音乐", Hub._pick([game, music])["sid"], music["sid"])
+    check("名单外置空后不崩", Hub._pick([]), {})
     loud = src("smtc", "kugou.exe", "酷狗音乐", peak=0.8)
     quiet = src("smtc", "QQMusic.exe", "QQ 音乐", peak=0.2)
     check("都是音乐时比音量", Hub._pick([quiet, loud])["sid"], loud["sid"])
