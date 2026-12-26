@@ -139,13 +139,79 @@ class RemoteServer:
 
         self.frames_out = 0
         self.frames_sent = 0
+
+        # 外网连入的痕迹：只用来判断「有人从门外面进来了」，不做鉴权。
+        # 走隧道时对端 IP 永远是隧道客户端（常常就是 127.0.0.1），
+        # 所以认的是请求里的 Host，而不是来源地址。
+        self.wan_hits = 0
+        self.wan_last_ip = ""
+        self._wan_last: dict[str, float] = {}
         self.on_input: Callable[[dict], None] | None = None
         self.on_state: Callable[[str], None] | None = None
+
+        # 外网地址：上次填过的直接带出来，省得每次重打
+        try:
+            from .settings import get as _get
+
+            self.public_host = str(_get("public_host", "") or "")
+        except Exception:  # noqa: BLE001
+            self.public_host = ""
 
     # ---------- 对外信息 ----------
     @property
     def url(self) -> str:
         return f"https://{lan_ip()}:{self.port}/c/{self.code}?t={self.token}"
+
+    @property
+    def public_url(self) -> str:
+        """外网那条链接。没填地址就返回空串 —— 不猜、不拿局域网地址顶替。
+
+        code 和 token 一定用本机的：用户粘进来的可能是别处复制的整条链接，
+        里面的码对不上，用了只会打不开。
+        """
+        host = str(getattr(self, "public_host", "") or "").strip()
+        if not host:
+            return ""
+        from . import publicurl
+
+        return publicurl.build(host, self.code, self.token)
+
+    def set_public_host(self, text: str) -> str:
+        """存一条外网地址，返回拼好的链接（认不出来就是空串）。"""
+        from . import publicurl
+        from .settings import put
+
+        host = publicurl.display(text)
+        self.public_host = host
+        try:
+            put("public_host", host)
+        except Exception:  # noqa: BLE001
+            pass
+        return self.public_url
+
+    def _note_wan(self, request: web.Request) -> None:
+        """记一笔「有人从外网连进来」。
+
+        判据是 Host：走隧道进来的请求，Host 是隧道域名；在家连的是局域网 IP。
+        对端 IP 靠不住 —— 隧道客户端多半就在本机，remote 全是 127.0.0.1。
+        同一台五分钟只记一次，免得断线重连把通知刷满。
+        """
+        want = str(getattr(self, "public_host", "") or "").split(":")[0].strip().lower()
+        if not want:
+            return
+        try:
+            got = str(request.host or "").split(":")[0].strip().lower()
+        except Exception:  # noqa: BLE001
+            return
+        if got != want:
+            return
+        ip = str(getattr(request, "remote", "") or "")
+        now = time.time()
+        if now - self._wan_last.get(ip, 0.0) < 300:
+            return
+        self._wan_last[ip] = now
+        self.wan_hits += 1
+        self.wan_last_ip = ip
 
     # ---------- 网页通道开关 ----------
     @property
@@ -590,6 +656,7 @@ class RemoteServer:
             return await self._ws_audio(request)
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0, compress=False)
         await ws.prepare(request)
+        self._note_wan(request)
 
         # 4 帧：网络抖一下（60 ms 以内）靠缓冲吃掉，不至于丢 P 帧；
         # 丢一帧 P 整条参考链就断，要糊到下一个 I 帧才恢复，比多等两帧难受得多。
