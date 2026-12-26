@@ -377,6 +377,38 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       </div>
       <div class="foot">这几个按钮直接控电脑上的播放器，电脑那边会跟着动</div>
     </div>
+    <div class="card">
+      <div class="lab"><span>定时关机</span><span class="hint" id="pwhint">没定</span></div>
+      <div class="seg" style="margin-top:10px">
+        <button data-pw="30">30 分钟后</button>
+        <button data-pw="60">1 小时后</button>
+      </div>
+      <div class="seg" style="margin-top:8px">
+        <button data-pw="120">2 小时后</button>
+        <button id="pwsay">说个时间</button>
+      </div>
+      <div id="pwbox" style="display:none;margin-top:8px">
+        <input id="pwin" type="text" inputmode="text" autocomplete="off"
+          placeholder="23:30 / 11点半 / 90分钟 / 半小时后"
+          style="width:100%;padding:10px;border-radius:11px;font-size:14px;outline:none;
+                 border:1px solid var(--card-bd);background:transparent;color:var(--fg)">
+        <div class="seg" style="margin-top:8px">
+          <button id="pwgo">就这个点</button>
+          <button id="pwhyde" class="ghost">收起</button>
+        </div>
+      </div>
+      <div class="lab" style="margin-top:12px"><span>到点做什么</span></div>
+      <div class="seg" id="pwmode" style="margin-top:8px">
+        <button data-m="off" class="on">关机</button>
+        <button data-m="reboot">重启</button>
+        <button data-m="sleep">睡眠</button>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div style="flex:1;font-size:13px;color:var(--fg2);line-height:1.5" id="pwnow">还没定时间</div>
+        <button class="mini2 ghost" id="pwoff">取消计划</button>
+      </div>
+      <div class="foot">到点前 60 秒电脑上会提示一次，那时按「取消计划」还来得及；真到点了，系统还会留 30 秒可以撤。</div>
+    </div>
   </div>
 
   <!-- ============ 1 情报 ============ -->
@@ -1333,6 +1365,91 @@ if(Q.get("pg")) gotoPage(+Q.get("pg"));
   setInterval(ping, 2500);
   ping();
 })();
+
+/* ---------- 定时关机 ---------- */
+var pwMode = "off", pwOn = false;
+function pwAgo(s){
+  s = Math.max(0, s | 0);
+  if(s >= 3600){
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h + " 小时" + (m ? " " + m + " 分" : "");
+  }
+  if(s >= 60) return Math.floor(s / 60) + " 分 " + (s % 60) + " 秒";
+  return s + " 秒";
+}
+function pwPaint(j){
+  if(!j) return;
+  pwOn = !!j.on;
+  var hint = $("pwhint"), now = $("pwnow"), off = $("pwoff");
+  if(!hint || !now) return;
+  if(j.on){
+    hint.textContent = (j.mode_text || "关机") + " · " + (j.at_text || "");
+    hint.style.color = (j.left <= 60) ? "var(--warn)" : "";
+    now.textContent = (j.mode_text || "关机") + "还剩 " + pwAgo(j.left) +
+      "（" + (j.at_text || "") + "）";
+    now.style.color = (j.left <= 60) ? "var(--warn)" : "";
+    off.disabled = false;
+  }else{
+    hint.textContent = j.off ? "电脑端没接上" : "没定";
+    hint.style.color = "";
+    now.textContent = "还没定时间";
+    now.style.color = "";
+    off.disabled = true;
+  }
+}
+async function pwState(){
+  try{
+    var r = await fetch("/api/power?t=" + T, {cache: "no-store"});
+    pwPaint(await r.json());
+  }catch(e){}
+}
+async function pwSet(when){
+  var j = await post("/api/power", {do: "set", when: when, mode: pwMode});
+  if(!j || !j.ok){
+    say((j && j.why) || "没定上", "var(--warn)");
+    return;
+  }
+  say("定好了：" + (j.mode_text || "关机") + " " + (j.at_text || ""));
+  pwPaint(j);
+}
+document.querySelectorAll("[data-pw]").forEach(function(b){
+  b.onclick = function(){ pwSet(b.dataset.pw + " 分钟后"); };
+});
+document.querySelectorAll("#pwmode button").forEach(function(b){
+  b.onclick = function(){
+    pwMode = b.dataset.m || "off";
+    document.querySelectorAll("#pwmode button").forEach(function(x){
+      x.classList.toggle("on", x === b);
+    });
+  };
+});
+(function(){
+  var say1 = $("pwsay"), box = $("pwbox"), inn = $("pwin");
+  if(!say1 || !box || !inn) return;
+  say1.onclick = function(){
+    var open = box.style.display === "none";
+    box.style.display = open ? "block" : "none";
+    if(open) inn.focus();
+  };
+  $("pwhyde").onclick = function(){ box.style.display = "none"; };
+  $("pwgo").onclick = function(){
+    var v = (inn.value || "").trim();
+    if(!v){ say("先写个时间，比如 23:30", "var(--warn)"); return; }
+    pwSet(v);
+    box.style.display = "none";
+    inn.value = "";
+  };
+  inn.addEventListener("keydown", function(e){
+    if(e.key === "Enter"){ e.preventDefault(); $("pwgo").click(); }
+  });
+  $("pwoff").onclick = async function(){
+    var j = await post("/api/power", {do: "cancel"});
+    say((j && j.had) ? "计划撤了" : "本来就没定", j && j.had ? "" : "var(--fg3)");
+    pwState();
+  };
+  pwState();
+  setInterval(function(){ if(curPage === 0) pwState(); }, 3000);
+})();
 </script>
 </body></html>
 '''
@@ -1509,6 +1626,7 @@ class LanBridge(QtCore.QObject):
         self.yj_provider = None       # 无参，返回远镜那头的 {on, url, port, code}；手机页点「远镜」时用
         self.yj_start = None          # 无参，没开会顺手开起来，返回同样的结构
         self._acts: dict = {}         # 开关态快照（游戏模式 / 录屏 / 最近截图），主窗口推
+        self.power = None             # core.powerplan.Plan，主窗口塞进来；手机端靠它定时关机
 
     # ---------------------------------------------------------------- 遥控状态
     @property
@@ -2111,6 +2229,15 @@ def _make_handler(bridge: LanBridge):
                     return
                 self._send_file(target)
                 return
+            if path == "/api/power":
+                plan = getattr(bridge, "power", None)
+                if plan is None:
+                    self._send(200, b'{"ok":true,"on":false,"off":1}',
+                               "application/json")
+                    return
+                body = json.dumps(dict(plan.state(), ok=True), ensure_ascii=False)
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
             if path == "/api/rec_state":
                 rec = False
                 try:
@@ -2175,6 +2302,48 @@ def _make_handler(bridge: LanBridge):
                 body = json.dumps(
                     {"ok": True, "cmd": cmd, "acts": bridge.acts}, ensure_ascii=False
                 )
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
+
+            if path == "/api/power":
+                # 手机端定时关机：{"do":"set","when":"23:30","mode":"off"} / {"do":"cancel"}
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    data = json.loads(raw.decode("utf-8", "replace") or "{}")
+                except Exception:  # noqa: BLE001
+                    data = {}
+                data = data if isinstance(data, dict) else {}
+                plan = getattr(bridge, "power", None)
+                if plan is None:
+                    body = json.dumps({"ok": False, "why": "电脑端没接上电源模块"},
+                                      ensure_ascii=False)
+                    self._send(503, body.encode("utf-8"), "application/json")
+                    return
+                what = str(data.get("do") or "set").strip().lower()
+                if what == "cancel":
+                    had = bool(plan.cancel())
+                    body = json.dumps({"ok": True, "on": False, "had": had},
+                                      ensure_ascii=False)
+                    self._send(200, body.encode("utf-8"), "application/json")
+                    return
+                if what != "set":
+                    self._send(400, b'{"ok":false,"why":"do"}', "application/json")
+                    return
+                from . import powerplan as _pp
+                at, why = _pp.parse_when(str(data.get("when") or ""))
+                if at is None:
+                    body = json.dumps({"ok": False, "why": why}, ensure_ascii=False)
+                    self._send(200, body.encode("utf-8"), "application/json")
+                    return
+                mode = str(data.get("mode") or "").strip().lower()
+                if mode not in _pp.MODES:
+                    mode = _pp.parse_mode(str(data.get("when") or ""))
+                if not plan.set(at, mode):
+                    body = json.dumps({"ok": False, "why": "这个时间定不了"},
+                                      ensure_ascii=False)
+                    self._send(200, body.encode("utf-8"), "application/json")
+                    return
+                body = json.dumps(dict(plan.state(), ok=True), ensure_ascii=False)
                 self._send(200, body.encode("utf-8"), "application/json")
                 return
 
