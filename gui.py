@@ -10,6 +10,7 @@ import ctypes
 import json
 import logging
 import math
+from datetime import datetime, timedelta
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ from core import (ace, artwork, audioout, apo, apo_setup, autoeq, eq_bus, automa
                     headset,
                     musicapi, qqmusic, kugou, kuwo,
                     daily_hud, df_intel, display, fps,
-                    clipboard_lan, fps_hud, ipc, ime, netspeed, power, recorder, replay, scaling, spec,
+                    clipboard_lan, fps_hud, ipc, ime, netspeed, power, powerplan, recorder, replay, scaling, spec,
                     startup, steamaccount, steamlib, steamnames, storage, store, sysmon, theme,
                     traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
                     mcwin, macro, hwreport, autoclick)
@@ -112,7 +113,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.18.1"
+APP_VERSION = "v1.19.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1672,6 +1673,27 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-27 · v1.19.0",
+        [
+            "新增：手机那一页多了「定时关机」。说「半小时后关」「晚上11点半重启」「明天7点睡眠」都认，"
+            "也可以直接点 30 分钟 / 1 小时 / 2 小时；到点前 1 分钟再提一次，能撤",
+            "新增：定时关机只收 30 秒以上的时长 —— 比这更短没有反悔的余地；上限 24 小时，"
+            "跨过半夜的「明天7点」也算得对",
+            "新增：托盘右键也有「定时关机」。30 分钟 / 1 小时 / 2 小时关机、1 小时重启、30 分钟睡眠，"
+            "已经定了计划时那一栏换成「取消」",
+            "新增：远镜多了外网访问。在远镜页填一条隧道给你的「域名:端口」，就多出第二条链接和二维码，"
+            "人不在家、手机走流量也能连回这台电脑",
+            "改：远镜页顶部换成「在家 · 局域网」「在外 · 外网」两个切换，一次只出一条码，"
+            "不用对着两个二维码猜扫哪个。外网的码用现生成的码和口令，地址里夹带的旧码一律丢掉",
+            "新增：外网地址旁边有「测一下」。只做 TCP 握手，不发请求 —— 发一个请求就等于让这台电脑开始推流，"
+            "连上就断，既能确认隧道通不通，又不惊动采集",
+            "新增：有人从外网连进远镜时发一条重要提示，带上对方地址，托盘角标一起亮。"
+            "同一台五分钟只报一次，断线重连不会刷屏",
+            "说明：隧道账号、带宽、线路都不归燧镜管。不内置任何穿透客户端，也不存任何账号，"
+            "只认你填进来的那条地址，换服务、换线路都不用升级软件",
+        ],
+    ),
     (
         "2026-12-25 · v1.18.1",
         [
@@ -10676,6 +10698,8 @@ class ToolsCard(QtWidgets.QFrame):
         self.lan.rec_ask.connect(self.win.toggle_record)
         # v1.14：手机遥控统一入口 —— 游戏模式 / 截图 / 存回放 / 录屏 都走这一条
         self.lan.action_ask.connect(self.win.on_remote_action)
+        # v1.19：手机端定时关机 —— 计时器归主窗口，bridge 只拿一个引用给 HTTP 线程读写状态
+        self.lan.power = getattr(self.win, "power", None)
         self.lan.rec_provider = lambda: bool(
             getattr(getattr(self.win, "recorder", None), "is_recording", False)
         )
@@ -11054,6 +11078,28 @@ class ToolsCard(QtWidgets.QFrame):
             return fn() or {"on": False}
         except Exception:  # noqa: BLE001
             return {"on": False}
+
+    def _tick_yj_wan(self) -> None:
+        """外网有人连进远镜就报一声 —— 这种事不能只躺在日志里。"""
+        try:
+            st = self._yj_state()
+        except Exception:  # noqa: BLE001
+            return
+        if not st.get("on"):
+            return
+        try:
+            hits = int(st.get("wan_hits") or 0)
+        except (TypeError, ValueError):
+            return
+        if self._yj_wan_seen < 0:
+            self._yj_wan_seen = hits      # 头一次只对齐基准，不补发以前的
+            return
+        if hits <= self._yj_wan_seen:
+            return
+        self._yj_wan_seen = hits
+        ip = str(st.get("wan_ip") or "")
+        sub = (ip + " · 正在看这台电脑") if ip else "正在看这台电脑"
+        self.notify("phone.yuanjing_wan", "远镜有人从外网连进来", sub, warn=True)
 
     def _intel_payload(self) -> dict:
         """把「情报」页里的缓存整理成手机看得下的一小坨（不联网，纯读内存）。"""
@@ -17312,6 +17358,19 @@ class MainWindow(QtWidgets.QWidget):
         # 提示落点判定：窗口看不见时该走哪条通道
         self.notifier = ntf.Notifier()
 
+        # 定时关机：手机端和电脑端共用同一个计时器，同一时刻只守一个计划
+        self.power = powerplan.Plan(self)
+        self.power.warn.connect(self._on_power_warn)
+        self.power.fire.connect(self._on_power_fired)
+        self.power.changed.connect(self._on_power_changed)
+
+        # 远镜外网连入：模组那边只记数，通知归中枢管（重通知）。
+        # 6 秒一轮，够快，又不至于每分钟几十次去问模组。
+        self._yj_wan_seen = -1
+        self._yj_wan_timer = QtCore.QTimer(self)
+        self._yj_wan_timer.timeout.connect(self._tick_yj_wan)
+        self._yj_wan_timer.start(6000)
+
         # 录屏看门狗：断了、录太久，这两件事人在游戏里看不见
         self._rec_was = False
         self._rec_told_long = False
@@ -20450,6 +20509,53 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    # ---------------------------------------------------------------- 定时关机
+    def set_power_plan(self, minutes: int, mode: str = "off") -> None:
+        """电脑这边定一个计划（托盘菜单走这里，手机走 HTTP）。"""
+        try:
+            at = datetime.now() + timedelta(minutes=max(1, int(minutes)))
+        except Exception:  # noqa: BLE001
+            return
+        if not self.power.set(at, mode):
+            self.notify("phone.power", "没定上", "时间太近或超过了一天")
+            return
+        st = self.power.state()
+        self.notify("phone.power", "定了%s" % st.get("mode_text", "关机"),
+                    st.get("at_text", ""))
+
+    def cancel_power_plan(self) -> None:
+        had = self.power.cancel()
+        self.notify("phone.power", "计划撤了" if had else "本来就没定",
+                    "关机倒计时也一并停了" if had else "")
+
+    def _on_power_changed(self) -> None:
+        try:
+            if self.tray is not None:
+                self.tray.mark_dirty()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_power_warn(self, left: int) -> None:
+        """到点前的提示：60 秒那一下要让人有机会按取消。"""
+        st = self.power.state()
+        if not st.get("on"):
+            return
+        text = st.get("mode_text", "关机")
+        if left >= 60:
+            sub = "%s · 现在撤还来得及" % st.get("at_text", "")
+            self.notify("phone.power_soon", "还有 1 分钟%s" % text, sub, warn=True)
+        else:
+            self.notify("phone.power_soon", "还有 %d 秒%s" % (int(left), text),
+                        "要撤就现在", warn=True)
+
+    def _on_power_fired(self, mode: str) -> None:
+        text = powerplan.MODES.get(mode, "关机")
+        if mode == "sleep":
+            sub = "已经让系统进入睡眠"
+        else:
+            sub = "系统还留 30 秒，shutdown /a 能撤回来"
+        self.notify("phone.power_done", "%s指令已发出" % text, sub, warn=True)
+
     def on_remote_action(self, cmd: str) -> None:
         """手机按了遥控按钮：game / shot / replay / record 四条走同一入口。"""
         cmd = str(cmd or "").strip().lower()
@@ -22442,6 +22548,31 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         a_ace.triggered.connect(
             lambda checked: self.win.ace_apply(True) if checked else self.win.ace_restore()
         )
+
+        # 定时关机：手机端定的计划在这里也看得见，也在这儿能撤
+        pst = {}
+        try:
+            pst = self.win.power.state()
+        except Exception:  # noqa: BLE001
+            pst = {}
+        if pst.get("on"):
+            sub_pw = m.addMenu("定时%s · %s" % (pst.get("mode_text", "关机"),
+                                               pst.get("at_text", "")))
+            sub_pw.addAction("取消这个计划").triggered.connect(self.win.cancel_power_plan)
+            sub_pw.addSeparator()
+        else:
+            sub_pw = m.addMenu("定时关机")
+        sub_pw.addAction("30 分钟后关机").triggered.connect(
+            lambda: self.win.set_power_plan(30, "off"))
+        sub_pw.addAction("1 小时后关机").triggered.connect(
+            lambda: self.win.set_power_plan(60, "off"))
+        sub_pw.addAction("2 小时后关机").triggered.connect(
+            lambda: self.win.set_power_plan(120, "off"))
+        sub_pw.addSeparator()
+        sub_pw.addAction("1 小时后重启").triggered.connect(
+            lambda: self.win.set_power_plan(60, "reboot"))
+        sub_pw.addAction("30 分钟后睡眠").triggered.connect(
+            lambda: self.win.set_power_plan(30, "sleep"))
 
 
         # 音频输出：小喇叭图标在 Win11 里可能被折叠，这里留一条常走的路
