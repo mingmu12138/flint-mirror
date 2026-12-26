@@ -94,8 +94,12 @@ ITEMS: Tuple[Tuple[str, str, str, str, str], ...] = (
     ("phone.rec", "phone", "手机请求录屏", IMPORTANT, "同理"),
     ("phone.action", "phone", "手机下发动作指令", IMPORTANT, "同理"),
     ("phone.clip", "phone", "手机推送剪贴板 / 链接", LIGHT, "轻提示，不打断"),
+    ("phone.power", "phone", "手机端定了定时关机", LIGHT, "定完回一句，让人心里有数"),
+    ("phone.power_soon", "phone", "定时关机快到了", IMPORTANT, "到点前 60 秒，这时候还能撤"),
+    ("phone.power_done", "phone", "关机指令已发出", IMPORTANT, "系统还留 30 秒，shutdown /a 能撤回来"),
     ("phone.cast", "phone", "投屏连接 / 断开", LIGHT, "断开了得知道为什么没画面"),
     ("phone.audio", "phone", "手机音频接收连接 / 断开", LIGHT, "蓝牙那路进来没有"),
+    ("phone.yuanjing_wan", "phone", "远镜有人从外网连进来", IMPORTANT, "不认识的 IP 摸到远镜就得让你知道"),
 
     # ---------------- 系统维护 ----------------
     ("sys.update", "sys", "有新版本", IMPORTANT, "每天最多一次"),
