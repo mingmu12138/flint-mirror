@@ -1,5 +1,16 @@
 # 更新日志
 
+## v1.19.1（2026-12-27）
+
+### 修：v1.19.0 启动即崩
+
+- 现象：装完 v1.19.0 一启动弹 `Failed to execute script 'launcher'`，`AttributeError: 'MainWindow' object has no attribute '_tick_yj_wan'`，窗口根本出不来
+- 因：`_tick_yj_wan`（外网连入轮询）定义在 `ToolsCard` 里 —— 那是手机桥那一层，持有 `self.win`；而 `_build_ui` 里是 `self._yj_wan_timer.timeout.connect(self._tick_yj_wan)`，`self` 是 `MainWindow`。构造期就取不到属性，整个程序打不开
+- 改：把 `_tick_yj_wan` 移进 `MainWindow`，自己从 `self.mod_view.registry.get("com.flint.yuanjing")` 取运行体、调模块的 `status()`，不再借 `ToolsCard` 的 `self.win`；`ToolsCard` 里那份删掉
+- 为什么打包时没发现：冒烟只看退出码。异常框弹完进程照样退 0，`--shot` 的截图也没生成，两个信号都被读成了「通过」
+- 自检：新增 `自检_启动.py`。一、用 AST 扫 `MainWindow` 里所有 `self.<下划线方法>` 调用，凡在别的类里有同名定义、而 `MainWindow` 自己没有，直接报错（这次的 bug 就是这个形状）；二、真启动一次并要求截图文件落盘且大于 50 KB，不再看退出码
+- 改：`core/ipc.py` 的互斥量名与命令文件名可由 `FLINT_MUTEX_NAME` / `FLINT_CMD_FILE` 环境变量覆盖。不设就是原值，生产行为不变；自检用独立名字，免得用户机器上开着燧镜时自检实例抢不到锁、静默退出（退出码同样是 0）
+
 ## v1.19.0（2026-12-27）
 
 ### 新增：手机远程定时关机
