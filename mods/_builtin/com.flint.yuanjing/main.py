@@ -149,11 +149,23 @@ def status() -> dict:
     """
     srv = _SRV
     on = _running() and srv is not None
+    try:
+        from yj.settings import get as _get
+
+        pub_host = str(_get("public_host", "") or "")
+    except Exception:  # noqa: BLE001
+        pub_host = ""
     return {
         "on": bool(on),
         "url": srv.url if on else "",
         "port": int(getattr(srv, "port", 0) or 0) if on else 0,
         "code": getattr(srv, "code", "") if on else "",
+        # 外网那条：没启用服务就没有 code/token，链接也就拼不出来，
+        # 但地址本身要能显示出来，方便用户进去改
+        "public_host": pub_host,
+        "public_url": srv.public_url if on else "",
+        "wan_hits": int(getattr(srv, "wan_hits", 0)) if on else 0,
+        "wan_ip": str(getattr(srv, "wan_last_ip", "")) if on else "",
     }
 
 
@@ -192,11 +204,251 @@ def _qr_pixmap(url: str, px: int = 168):
     return None
 
 
+def _is_private_v4(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    if a == 10:
+        return True
+    if a == 172 and 16 <= b <= 31:
+        return True
+    if a == 192 and b == 168:
+        return True
+    if a == 100 and 64 <= b <= 127:      # CGNAT：Tailscale 走这段
+        return True
+    if a == 169 and b == 254:
+        return True
+    return False
+
+
+def _local_ip_list():
+    """本机的私有网段地址，带适配器名。
+
+    用户填外网框时最常卡在「我该填哪个」—— 与其让他去 ipconfig 里翻，
+    不如把候选列出来，ZeroTier / Tailscale 的排最前，一眼就能挑。
+    """
+    import re
+    import subprocess
+
+    try:
+        raw = subprocess.run(
+            ["ipconfig"], capture_output=True, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except Exception:
+        return []
+    txt = raw.decode("gbk", "ignore") or raw.decode("utf-8", "ignore")
+    out, cur = [], ""
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.endswith(":") and ("适配器" in s or "adapter" in s.lower()):
+            cur = s.rstrip(":").strip()
+            continue
+        m = re.search(r"IPv4[^:：]*[:：]\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})", s)
+        if not m:
+            continue
+        ip = m.group(1)
+        if ip.startswith("127.") or not _is_private_v4(ip):
+            continue
+        if any(ip == x[1] for x in out):
+            continue
+        out.append((cur or "未知适配器", ip))
+
+    def rank(item):
+        name, ip = item
+        low = name.lower()
+        score = 0
+        if "zerotier" in low or "tailscale" in low or "frp" in low:
+            score -= 3
+        if ip.startswith("100."):
+            score -= 2
+        elif ip.startswith("10."):
+            score -= 1
+        return score
+
+    out.sort(key=rank)
+    return out
+
+
+def _pick_local_ip(parent, port: int):
+    """从候选里挑一条，返回「地址:端口」；取消返回 None。"""
+    from PySide6 import QtWidgets
+
+    cands = _local_ip_list()
+    if not cands:
+        QtWidgets.QMessageBox.information(
+            parent, "没找到",
+            "本机没读到可用的内网地址。\n如果隧道软件还没装，先点右上角「?」看怎么弄。",
+        )
+        return None
+
+    dlg = QtWidgets.QDialog(parent)
+    dlg.setWindowTitle("取本机地址")
+    dlg.resize(580, 320)
+    v = QtWidgets.QVBoxLayout(dlg)
+    v.setContentsMargins(14, 12, 14, 12)
+    v.setSpacing(8)
+
+    tip = QtWidgets.QLabel(
+        "下面这些是本机的内网地址。隧道软件（ZeroTier / Tailscale 等）的那一条通常排在最前。\n"
+        "选错了手机连不上，但不会弄坏别的东西，随时可以回来换。"
+    )
+    tip.setWordWrap(True)
+    tip.setStyleSheet("font-size:11px;")
+    v.addWidget(tip)
+
+    lst = QtWidgets.QListWidget()
+    for name, ip in cands:
+        it = QtWidgets.QListWidgetItem(f"{ip}:{port}    ·    {name}")
+        it.setData(0x0100, f"{ip}:{port}")
+        lst.addItem(it)
+    lst.setCurrentRow(0)
+    v.addWidget(lst, 1)
+
+    foot = QtWidgets.QHBoxLayout()
+    foot.addStretch(1)
+    b_ok = QtWidgets.QPushButton("用这条")
+    b_ok.setDefault(True)
+    b_cancel = QtWidgets.QPushButton("取消")
+    foot.addWidget(b_ok)
+    foot.addWidget(b_cancel)
+    v.addLayout(foot)
+
+    picked = {"v": None}
+
+    def take():
+        it = lst.currentItem()
+        if it is not None:
+            picked["v"] = it.data(0x0100)
+        dlg.accept()
+
+    b_ok.clicked.connect(take)
+    b_cancel.clicked.connect(dlg.reject)
+    lst.itemDoubleClicked.connect(lambda _it: take())
+    dlg.exec()
+    return picked["v"]
+
+
+def _wan_help(parent=None):
+    """「?」：怎么弄一条能让手机在外面连进来的通道。
+
+    不写进 README 就完了 —— 大多数人不会去翻仓库。这里把步骤摊开，
+    防火墙那条命令做成可复制，省得手打。
+    """
+    from PySide6 import QtGui, QtWidgets
+
+    dlg = QtWidgets.QDialog(parent)
+    dlg.setWindowTitle("手机在外面也能连")
+    dlg.resize(620, 640)
+    outer = QtWidgets.QVBoxLayout(dlg)
+    outer.setContentsMargins(18, 16, 18, 14)
+    outer.setSpacing(10)
+
+    head = QtWidgets.QLabel("手机在外面也能连")
+    f = head.font()
+    f.setPointSize(14)
+    f.setBold(True)
+    head.setFont(f)
+    outer.addWidget(head)
+
+    sub = QtWidgets.QLabel(
+        "燧镜不提供通道，也不代管账号 —— 这里只认一条你自己拿到的地址。\n"
+        "下面这套用 ZeroTier 组一张私有网：只有你自己的设备在里头，别人扫不到、也进不来。"
+    )
+    sub.setWordWrap(True)
+    outer.addWidget(sub)
+
+    # 内容可能比窗口高，套一层滚动
+    scroll = QtWidgets.QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+    inner = QtWidgets.QWidget()
+    box = QtWidgets.QVBoxLayout(inner)
+    box.setContentsMargins(0, 0, 6, 0)
+    box.setSpacing(14)
+
+    steps = [
+        ("1  ·  两端装上 ZeroTier",
+         "电脑和手机各装一个（zerotier.com，免费版够用）。装完电脑托盘会出现一个小图标。"),
+        ("2  ·  建一个网络，记下编号",
+         "手机或电脑浏览器打开 my.zerotier.com → Create A Network。"
+         "页面顶部那串 16 位十六进制字符就是网络编号。"),
+        ("3  ·  两端加入同一个编号",
+         "电脑：右键托盘图标 → Join Network，粘编号。\n"
+         "手机：ZeroTier App 右上 + → 粘编号 → 打开那一行的开关，允许 VPN 授权。"),
+        ("4  ·  回控制台勾授权（最容易漏）",
+         "my.zerotier.com 那个网络页面往下滚到 Members，两条设备最左边的 Auth 都要勾上。\n"
+         "不勾的话，两端都显示 ONLINE，但互相不通。"),
+        ("5  ·  放行电脑的端口",
+         "Windows 会把 ZeroTier 网卡当成公用网络，入站默认被挡。用管理员权限的 PowerShell 跑："),
+        ("6  ·  把电脑的地址填进上面的框",
+         "电脑上能看到自己在这张网里的地址，形如 10.x.x.x。"
+         "按「地址:端口」填进「外网地址」，点「用这个地址出二维码」，页面顶部切到「在外 · 外网」。"),
+    ]
+
+    for title, body in steps:
+        t = QtWidgets.QLabel(title)
+        ft = t.font()
+        ft.setBold(True)
+        t.setFont(ft)
+        box.addWidget(t)
+
+        b = QtWidgets.QLabel(body)
+        b.setWordWrap(True)
+        box.addWidget(b)
+
+        if title.startswith("5"):
+            cmd = QtWidgets.QLineEdit(
+                'netsh advfirewall firewall add rule name="FlintMirror YuanJing 8088" '
+                "dir=in action=allow protocol=TCP localport=8088"
+            )
+            cmd.setReadOnly(True)
+            cmd.setCursorPosition(0)
+            cmd.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+            box.addWidget(cmd)
+            port = QtWidgets.QLabel("端口不是 8088 的话，改成远镜面板上显示的那个数字。")
+            port.setWordWrap(True)
+            box.addWidget(port)
+
+    faq = QtWidgets.QLabel(
+        "<b>这个地址别人能用吗？</b><br>"
+        "不能。它是你 ZeroTier 网络里的私有地址，不在你这张网里的设备根本路由不到，"
+        "连超时都算轻的。<br><br>"
+        "<b>地址会变吗？</b><br>"
+        "同一台电脑一般不改变。换电脑、删掉成员重新加、换一张网络才会变。"
+        "想彻底钉死，可以在控制台给那台设备指定固定地址。<br><br>"
+        "<b>别人也想用这个功能怎么办？</b><br>"
+        "他自己装、自己建网络、填他自己的地址。燧镜不共用账号，也不碰任何人的隧道进程。"
+    )
+    faq.setWordWrap(True)
+    box.addWidget(faq)
+    box.addStretch(1)
+
+    scroll.setWidget(inner)
+    outer.addWidget(scroll, 1)
+
+    foot = QtWidgets.QHBoxLayout()
+    foot.addStretch(1)
+    ok = QtWidgets.QPushButton("知道了")
+    ok.setMinimumWidth(96)
+    ok.clicked.connect(dlg.accept)
+    foot.addWidget(ok)
+    outer.addLayout(foot)
+    return dlg
+
+
 def _build_page():
     from PySide6 import QtCore, QtGui, QtWidgets
 
+    from yj import publicurl
+    from yj import settings as ycfg
+
     w = QtWidgets.QWidget()
-    w.setMinimumSize(500, 360)
+    w.setMinimumSize(560, 640)
     lay = QtWidgets.QVBoxLayout(w)
     lay.setContentsMargins(16, 14, 16, 14)
     lay.setSpacing(10)
@@ -211,6 +463,26 @@ def _build_page():
     tip = QtWidgets.QLabel("同一 WiFi 下，手机打开燧镜 App 扫这一个码就直接进去，不用再输码；\n手填地址时才用下面那串备用码。")
     tip.setWordWrap(True)
     lay.addWidget(tip)
+
+    # 二维码看哪一条：在家走局域网，出门走外网。一次只扫一个，别让人对着两个码犹豫
+    seg2w = QtWidgets.QWidget()
+    seg2 = QtWidgets.QHBoxLayout(seg2w)
+    seg2.setContentsMargins(0, 0, 0, 0)
+    seg2.setSpacing(8)
+    b_lan = QtWidgets.QPushButton("在家 · 局域网")
+    b_wan = QtWidgets.QPushButton("在外 · 外网")
+    for b in (b_lan, b_wan):
+        b.setCheckable(True)
+        b.setMinimumHeight(30)
+        seg2.addWidget(b, 1)
+    b_lan.setChecked(True)
+    # 问号就在二维码上方：想在外面连的人，第一个动作是「这怎么弄」
+    b_help = QtWidgets.QPushButton("?")
+    b_help.setFixedSize(30, 30)
+    b_help.setToolTip("手机在外面怎么连？点开看步骤")
+    b_help.clicked.connect(lambda: _wan_help(w).exec())
+    seg2.addWidget(b_help)
+    lay.addWidget(seg2w)
 
     # 未启用时的大按钮
     start_btn = QtWidgets.QPushButton("启用远镜")
@@ -259,6 +531,75 @@ def _build_page():
     hb.addLayout(right, 1)
     lay.addWidget(body)
 
+    # ---------------- 外网访问 ----------------
+    # 只认一个地址：谁来提供都行（樱花 / 花生壳 / frp / Tailscale），
+    # 燧镜不代管账号、不内置任何客户端。
+    wan = QtWidgets.QWidget()
+    wl = QtWidgets.QVBoxLayout(wan)
+    wl.setContentsMargins(0, 8, 0, 0)
+    wl.setSpacing(6)
+
+    wttl = QtWidgets.QHBoxLayout()
+    wcap = QtWidgets.QLabel("外网地址")
+    fc0 = wcap.font()
+    fc0.setBold(True)
+    wcap.setFont(fc0)
+    wttl.addWidget(wcap)
+    wstate = QtWidgets.QLabel("")
+    wstate.setStyleSheet("color:#7b8494; font-size:11px;")
+    wttl.addWidget(wstate, 1)
+    wl.addLayout(wttl)
+
+    wrow = QtWidgets.QHBoxLayout()
+    wrow.setSpacing(6)
+    wink = QtWidgets.QLineEdit()
+    wink.setPlaceholderText("xxx.natfrp.cloud:12345")
+    wink.setText(str(ycfg.get("public_host", "") or ""))
+    wrow.addWidget(wink, 1)
+    b_pick = QtWidgets.QPushButton("取本机")
+    b_pick.setFixedWidth(76)
+    b_pick.setToolTip("列出这台电脑的内网地址，挑隧道软件给的那一条")
+    wrow.addWidget(b_pick)
+    b_test = QtWidgets.QPushButton("测一下")
+    b_test.setFixedWidth(76)
+    wrow.addWidget(b_test)
+    wl.addLayout(wrow)
+
+    wrow2 = QtWidgets.QHBoxLayout()
+    wrow2.setSpacing(6)
+    b_wsave = QtWidgets.QPushButton("用这个地址出二维码")
+    b_wcopy = QtWidgets.QPushButton("复制外网链接")
+    wrow2.addWidget(b_wsave, 2)
+    wrow2.addWidget(b_wcopy, 1)
+    wl.addLayout(wrow2)
+
+    wtip = QtWidgets.QLabel(
+        "不填就只在家里的 WiFi 用。想在外面连，去任一家隧道服务开个端口映射，"
+        "把它给你的「域名:端口」粘这儿。走 TCP 隧道，不要用 HTTP 隧道。"
+    )
+    wtip.setWordWrap(True)
+    wtip.setStyleSheet("color:#7b8494; font-size:11px;")
+    wl.addWidget(wtip)
+    lay.addWidget(wan)
+
+    # 只出一次的提示：新出现的东西会被看一眼，常驻的灰字会被自动忽略
+    hint_row = QtWidgets.QWidget()
+    hr = QtWidgets.QHBoxLayout(hint_row)
+    hr.setContentsMargins(0, 0, 0, 0)
+    hint_txt = QtWidgets.QLabel("外网这件事燧镜不代管：账号你自己注册，隧道你自己开，这里只填地址。")
+    hint_txt.setWordWrap(True)
+    hint_txt.setStyleSheet("color:#3b82f6; font-size:11px;")
+    b_hint_ok = QtWidgets.QPushButton("知道了")
+    b_hint_ok.setFixedSize(64, 24)
+    hr.addWidget(hint_txt, 1)
+    hr.addWidget(b_hint_ok)
+    lay.addWidget(hint_row)
+    try:
+        if ycfg.get("hint_seen", False):
+            hint_row.setVisible(False)
+    except Exception:  # noqa: BLE001
+        pass
+
     row = QtWidgets.QHBoxLayout()
     row.setSpacing(8)
     b_copy = QtWidgets.QPushButton("复制地址")
@@ -274,11 +615,28 @@ def _build_page():
     seg.setWordWrap(True)
     lay.addWidget(seg)
 
+    which = ["lan"]          # 二维码看哪一条：lan / wan
+    last_host = [None]       # 外网那行状态的脏检查，免得每秒把「测通了」冲掉
+
     def refresh():
         srv = _SRV
-        if srv is None or not _running():
-            body.setVisible(False)
-            start_btn.setVisible(True)
+        live = srv is not None and _running()
+
+        b_lan.setVisible(live)
+        b_wan.setVisible(live)
+        seg2w.setVisible(live)
+        body.setVisible(live)
+        start_btn.setVisible(not live)
+        # 没启用就别让人点这些：点了没反应比灰着更让人犯嘀咕
+        for b in (b_copy, b_code, b_stop, b_wcopy):
+            b.setEnabled(live)
+
+        host = publicurl.display(wink.text())
+        if host != last_host[0]:
+            last_host[0] = host
+            wstate.setText(("已填 · " + host) if host else "没填，只在本机用")
+
+        if not live:
             if _STATE["error"]:
                 start_btn.setText("启用失败，点此重试")
                 status.setText(_STATE["error"])
@@ -286,9 +644,18 @@ def _build_page():
                 start_btn.setText("启用远镜")
             return
 
-        body.setVisible(True)
-        start_btn.setVisible(False)
-        url = srv.url
+        if which[0] == "wan":
+            url = srv.public_url
+            if not url:
+                addr.setText("还没填外网地址")
+                code.setText("备用码 %s" % srv.code)
+                status.setText("填上「域名:端口」，这里就出外网的码")
+                qr.setPixmap(QtGui.QPixmap())
+                qr.setText("先填外网地址\n再出码")
+                return
+        else:
+            url = srv.url
+
         addr.setText(url.split("/c/")[0].replace("https://", ""))
         code.setText(f"备用码 {srv.code}")
         if srv.client_count:
@@ -335,6 +702,117 @@ def _build_page():
         srv.code = f"{secrets.randbelow(10000):04d}"
         refresh()
         status.setText("换了新码，手机要重新扫一次")
+
+    # ---------------- 外网那几个按钮 ----------------
+    class ProbeSig(QtCore.QObject):
+        finished = QtCore.Signal(bool)
+
+    class Probe(QtCore.QRunnable):
+        """只做 TCP 握手，不发任何 HTTP 请求。
+
+        远镜是「有连接才开始采集」，发一个请求过去就等于让电脑开始推流，
+        探测本身会把画面拉起来 —— 所以这里只连端口，连上就断。
+        """
+
+        def __init__(self, host: str, port: int):
+            super().__init__()
+            self.host = host
+            self.port = port
+
+        def run(self) -> None:
+            import socket
+
+            ok = False
+            try:
+                with socket.create_connection((self.host, self.port), timeout=1.5):
+                    ok = True
+            except OSError:
+                ok = False
+            probe_sig.finished.emit(ok)
+
+    probe_sig = ProbeSig()
+    probe_sig.finished.connect(
+        lambda ok: wstate.setText(
+            ("通了 · " + (last_host[0] or ""))
+            if ok
+            else ("连不上 · " + (last_host[0] or "") + " · 隧道开了吗")
+        )
+    )
+
+    def pick(name):
+        which[0] = name
+        b_lan.setChecked(name == "lan")
+        b_wan.setChecked(name == "wan")
+        refresh()
+
+    def on_wsave():
+        host = publicurl.display(wink.text())
+        if not host:
+            wstate.setText("这串认不出来 · 填 域名:端口")
+            return
+        wink.setText(host)
+        last_host[0] = host
+        try:
+            ycfg.put("public_host", host)
+        except Exception:  # noqa: BLE001
+            pass
+        srv = _SRV
+        if srv is not None:
+            try:
+                srv.set_public_host(host)
+            except Exception:  # noqa: BLE001
+                pass
+        pick("wan")
+        wstate.setText(
+            ("地址存好了 · " + host)
+            if (_SRV is not None and _running())
+            else ("地址存好了 · 点上面启用就出码")
+        )
+
+    def on_wtest():
+        host = publicurl.display(wink.text())
+        if not host:
+            wstate.setText("先填 域名:端口")
+            return
+        h, _, p = host.partition(":")
+        try:
+            port = int(p) if p else 443
+        except ValueError:
+            port = 443
+        last_host[0] = host
+        wstate.setText("在连 " + host + " …")
+        QtCore.QThreadPool.globalInstance().start(Probe(h, port))
+
+    def on_wcopy():
+        srv = _SRV
+        url = srv.public_url if (srv is not None and _running()) else ""
+        if not url:
+            wstate.setText("先启用远镜 —— 链接里的码是现生成的")
+            return
+        QtWidgets.QApplication.clipboard().setText(url)
+        wstate.setText("外网链接已复制")
+
+    def on_hint_ok():
+        hint_row.setVisible(False)
+        try:
+            ycfg.put("hint_seen", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_wpick():
+        port = getattr(_SRV, "port", PORT) or PORT
+        got = _pick_local_ip(w, port)
+        if got:
+            wink.setText(got)
+            on_wsave()
+
+    b_lan.clicked.connect(lambda: pick("lan"))
+    b_wan.clicked.connect(lambda: pick("wan"))
+    b_wsave.clicked.connect(on_wsave)
+    b_test.clicked.connect(on_wtest)
+    b_pick.clicked.connect(on_wpick)
+    b_wcopy.clicked.connect(on_wcopy)
+    b_hint_ok.clicked.connect(on_hint_ok)
 
     start_btn.clicked.connect(on_start)
     b_copy.clicked.connect(on_copy)
