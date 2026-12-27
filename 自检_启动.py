@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -70,7 +72,7 @@ def self_attrs(cls: ast.ClassDef) -> tuple[set[str], set[str]]:
 
 
 def check_ownership() -> None:
-    print("[1/2] 方法归属")
+    print("[1/3] 方法归属")
     src = GUI.read_text(encoding="utf-8")
     tree = ast.parse(src)
 
@@ -144,9 +146,49 @@ def check_ownership() -> None:
     )
 
 
-# ---------------------------------------------------------------- 2. 真启动
+# ---------------------------------------------------------------- 2. 模组两份一致
+MOD_PAIRS = ("main.py", "yj/server.py", "yj/publicurl.py", "yj/settings.py")
+
+
+def check_mod_source() -> None:
+    """开发副本与打包源必须是同一份。
+
+    远镜有两份源码：`mods\\com.flint.yuanjing`（开发时改的）和
+    `mods\\_builtin\\com.flint.yuanjing`（`build_dist.py` 真正打包读的）。
+    v1.19.0 只改了前者，装出来的远镜还是旧版，页面上根本没有外网地址框。
+    """
+    print("[2/3] 模组两份一致")
+    dev = ROOT / "mods" / "com.flint.yuanjing"
+    builtin = ROOT / "mods" / "_builtin" / "com.flint.yuanjing"
+    if not check("两个目录都在", dev.is_dir() and builtin.is_dir(), f"{dev} / {builtin}"):
+        return
+
+    bad = []
+    for rel in MOD_PAIRS:
+        a, b = dev / rel, builtin / rel
+        if not a.exists():
+            bad.append(f"{rel}（开发副本缺）")
+            continue
+        if not b.exists():
+            bad.append(f"{rel}（打包源缺）")
+            continue
+        if hashlib.md5(a.read_bytes()).hexdigest() != hashlib.md5(b.read_bytes()).hexdigest():
+            bad.append(rel)
+
+    check(f"关键文件一致（{len(MOD_PAIRS)} 个）", not bad, "、".join(bad))
+
+    # manifest 版本也得对得上，不然分不出新旧
+    try:
+        v1 = json.loads((dev / "manifest.json").read_text(encoding="utf-8"))["version"]
+        v2 = json.loads((builtin / "manifest.json").read_text(encoding="utf-8"))["version"]
+        check(f"manifest 版本一致（{v1}）", v1 == v2, f"{v1} vs {v2}")
+    except (OSError, ValueError, KeyError) as exc:
+        check("manifest 可读", False, str(exc))
+
+
+# ---------------------------------------------------------------- 3. 真启动
 def check_boot() -> None:
-    print("[2/2] 真启动")
+    print("[3/3] 真启动")
     if not PY.exists():
         check(".venv313 可用", False, str(PY))
         return
@@ -241,6 +283,8 @@ sys.exit(app.exec())
 def main() -> int:
     print(f"燧镜启动自检  {ROOT}\n")
     check_ownership()
+    print()
+    check_mod_source()
     print()
     check_boot()
     if "--slow" in sys.argv:
