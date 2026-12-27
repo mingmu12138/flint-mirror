@@ -113,7 +113,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.19.0"
+APP_VERSION = "v1.19.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -1673,6 +1673,17 @@ class AddRemoteDialog(QtWidgets.QDialog):
 # 关于
 # ---------------------------------------------------------------------------
 CHANGELOG = [
+    (
+        "2026-12-27 · v1.19.1",
+        [
+            "修：v1.19.0 装上一启动就弹框退出（'MainWindow' object has no attribute "
+            "'_tick_yj_wan'）。外网连入的轮询方法写进了手机桥那一层，界面这边却按自己的方法去接，"
+            "窗口还没出来就抛异常",
+            "改：该方法移进主窗口自己，直接问远镜模组要状态，不再绕手机桥帮忙；功能表现与 v1.19.0 设计一致",
+            "新增：启动自检。打包前会查「界面里用到的方法是否真在自己身上」，并真启动一次、"
+            "要求截图文件落盘，不再只看退出码 —— 异常框弹完进程也会返回 0，这条以前漏得掉",
+        ],
+    ),
     (
         "2026-12-27 · v1.19.0",
         [
@@ -11078,28 +11089,6 @@ class ToolsCard(QtWidgets.QFrame):
             return fn() or {"on": False}
         except Exception:  # noqa: BLE001
             return {"on": False}
-
-    def _tick_yj_wan(self) -> None:
-        """外网有人连进远镜就报一声 —— 这种事不能只躺在日志里。"""
-        try:
-            st = self._yj_state()
-        except Exception:  # noqa: BLE001
-            return
-        if not st.get("on"):
-            return
-        try:
-            hits = int(st.get("wan_hits") or 0)
-        except (TypeError, ValueError):
-            return
-        if self._yj_wan_seen < 0:
-            self._yj_wan_seen = hits      # 头一次只对齐基准，不补发以前的
-            return
-        if hits <= self._yj_wan_seen:
-            return
-        self._yj_wan_seen = hits
-        ip = str(st.get("wan_ip") or "")
-        sub = (ip + " · 正在看这台电脑") if ip else "正在看这台电脑"
-        self.notify("phone.yuanjing_wan", "远镜有人从外网连进来", sub, warn=True)
 
     def _intel_payload(self) -> dict:
         """把「情报」页里的缓存整理成手机看得下的一小坨（不联网，纯读内存）。"""
@@ -20713,6 +20702,45 @@ class MainWindow(QtWidgets.QWidget):
             return True
         self.notify("sys.disk", "磁盘空间不够", f"{root} 只剩 {free:.1f} GB", warn=True)
         return False
+
+    def _tick_yj_wan(self) -> None:
+        """外网有人连进远镜就报一声 —— 这种事不能只躺在日志里。
+
+        模组那边只负责记数（认的是 Host，详见 yj/server.py 的 _note_wan），
+        这边每 6 秒问一次，涨了就过通知中枢。
+        """
+        view = getattr(self, "mod_view", None)
+        if view is None:
+            return
+        try:
+            rt = view.registry.get("com.flint.yuanjing")
+        except Exception:  # noqa: BLE001
+            return
+        if rt is None or not getattr(rt, "running", False):
+            return
+        mod = getattr(rt, "module", None)
+        fn = getattr(mod, "status", None) if mod is not None else None
+        if fn is None:
+            return
+        try:
+            st = fn() or {}
+        except Exception:  # noqa: BLE001
+            return
+        if not st.get("on"):
+            return
+        try:
+            hits = int(st.get("wan_hits") or 0)
+        except (TypeError, ValueError):
+            return
+        if self._yj_wan_seen < 0:
+            self._yj_wan_seen = hits      # 头一次只对齐基准，不补发以前的
+            return
+        if hits <= self._yj_wan_seen:
+            return
+        self._yj_wan_seen = hits
+        ip = str(st.get("wan_ip") or "")
+        sub = (ip + " · 正在看这台电脑") if ip else "正在看这台电脑"
+        self.notify("phone.yuanjing_wan", "远镜有人从外网连进来", sub, warn=True)
 
     def _rec_watch(self) -> None:
         """录屏看门狗，5 秒看一眼。
