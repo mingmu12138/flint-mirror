@@ -147,7 +147,7 @@ def test_wiring() -> None:
     if act.is_file():
         src = act.read_text(encoding="utf-8", errors="replace")
         check("手机页面由电脑端提供（APK 不用重打）",
-              "loadUrl(url()" in src.replace(" ", ""), True)
+              "web.loadUrl(" in src.replace(" ", ""), True)
     else:
         print("   （没找到 YuanJingActivity.java，跳过）")
 
