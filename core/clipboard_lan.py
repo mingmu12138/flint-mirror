@@ -289,6 +289,17 @@ justify-content:center;padding:16px;background:rgba(0,0,0,.87)}
 text-decoration:none;text-align:center;border:1px solid var(--accent-bd);
 background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inherit}
 #shotview #svx{border-color:var(--card-bd);background:var(--tile);color:var(--fg2);font-weight:500}
+#pwsheet{position:fixed;inset:0;z-index:9996;display:none;align-items:flex-end;
+justify-content:center;background:rgba(0,0,0,.45)}
+#pwsheet.on{display:flex}
+#pwsheet .pwb{width:100%;max-width:640px;max-height:88vh;overflow:auto;
+padding:16px 14px calc(16px + env(safe-area-inset-bottom));
+border-radius:20px 20px 0 0;background:var(--card-solid);
+border:1px solid var(--card-bd);border-bottom:none}
+#pwsheet .pwt{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+#pwsheet .pwt b{font-size:15px;font-weight:600;flex:1;min-width:0;white-space:nowrap}
+#pwsheet .pwt .hint{white-space:nowrap;flex:none}
+#pwsheet .pwt button{flex:none;width:auto}
 </style>
 </head>
 <body class="glass">
@@ -378,36 +389,15 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       <div class="foot">这几个按钮直接控电脑上的播放器，电脑那边会跟着动</div>
     </div>
     <div class="card">
-      <div class="lab"><span>定时关机</span><span class="hint" id="pwhint">没定</span></div>
-      <div class="seg" style="margin-top:10px">
-        <button data-pw="30">30 分钟后</button>
-        <button data-pw="60">1 小时后</button>
-      </div>
-      <div class="seg" style="margin-top:8px">
-        <button data-pw="120">2 小时后</button>
-        <button id="pwsay">说个时间</button>
-      </div>
-      <div id="pwbox" style="display:none;margin-top:8px">
-        <input id="pwin" type="text" inputmode="text" autocomplete="off"
-          placeholder="23:30 / 11点半 / 90分钟 / 半小时后"
-          style="width:100%;padding:10px;border-radius:11px;font-size:14px;outline:none;
-                 border:1px solid var(--card-bd);background:transparent;color:var(--fg)">
-        <div class="seg" style="margin-top:8px">
-          <button id="pwgo">就这个点</button>
-          <button id="pwhyde" class="ghost">收起</button>
+      <div class="row" style="align-items:center">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:14px;font-weight:600">定时关机</div>
+          <div id="pwline" style="font-size:12px;color:var(--fg2);margin-top:3px">还没定时间</div>
         </div>
+        <span id="pwopen" style="flex:none;white-space:nowrap;font-size:12.5px;font-weight:500;
+          padding:8px 16px;border-radius:11px;border:1px solid var(--card-bd);
+          background:var(--tile);color:var(--fg2);cursor:pointer">设定</span>
       </div>
-      <div class="lab" style="margin-top:12px"><span>到点做什么</span></div>
-      <div class="seg" id="pwmode" style="margin-top:8px">
-        <button data-m="off" class="on">关机</button>
-        <button data-m="reboot">重启</button>
-        <button data-m="sleep">睡眠</button>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <div style="flex:1;font-size:13px;color:var(--fg2);line-height:1.5" id="pwnow">还没定时间</div>
-        <button class="mini2 ghost" id="pwoff">取消计划</button>
-      </div>
-      <div class="foot">到点前 60 秒电脑上会提示一次，那时按「取消计划」还来得及；真到点了，系统还会留 30 秒可以撤。</div>
     </div>
   </div>
 
@@ -500,16 +490,49 @@ background:var(--accent-bg);color:var(--accent);font-weight:600;font-family:inhe
       <div class="foot">关掉之后卡片变成实底，老手机翻页更省力。</div>
     </div>
     <div class="card">
-      <div class="lab"><span>关于</span></div>
-      <div class="foot" style="margin-top:0">
-        数据每秒从电脑上那个采集器取一次；CPU 温度没做，Windows 读不到准数，给假数字不如不给。<br>
-        手机和电脑必须连在同一个 WiFi 下，换了网络要重新扫码。
-      </div>
-    </div>
-    <div class="card">
       <div class="lab"><span>版本</span><span class="hint">页面跟电脑端是同一个</span></div>
       <div class="foot" style="margin-top:0" id="verline">还没跟电脑对上话，版本号一会儿再显示。</div>
     </div>
+  </div>
+</div>
+
+<div id="pwsheet">
+  <div class="pwb">
+    <div class="pwt">
+      <b>定时关机</b>
+      <span class="hint" id="pwhint">没定</span>
+      <button class="mini2 ghost" id="pwclose" style="margin:0;flex:0 0 auto;padding:6px 14px">关掉</button>
+    </div>
+    <div class="foot" style="margin-top:6px">定时关机是「电脑到点自己动手」，设完手机可以关掉。</div>
+    <div class="seg" style="margin-top:12px">
+      <button data-pw="30">30 分钟后</button>
+      <button data-pw="60">1 小时后</button>
+    </div>
+    <div class="seg" style="margin-top:8px">
+      <button data-pw="120">2 小时后</button>
+      <button id="pwsay">说个时间</button>
+    </div>
+    <div id="pwbox" style="display:none;margin-top:8px">
+      <input id="pwin" type="text" inputmode="text" autocomplete="off"
+        placeholder="23:30 / 11点半 / 90分钟 / 半小时后"
+        style="width:100%;padding:10px;border-radius:11px;font-size:14px;outline:none;
+               border:1px solid var(--card-bd);background:transparent;color:var(--fg)">
+      <div class="seg" style="margin-top:8px">
+        <button id="pwgo">就这个点</button>
+        <button id="pwhyde" class="ghost">收起</button>
+      </div>
+    </div>
+    <div class="lab" style="margin-top:12px"><span>到点做什么</span></div>
+    <div class="seg" id="pwmode" style="margin-top:8px">
+      <button data-m="off" class="on">关机</button>
+      <button data-m="reboot">重启</button>
+      <button data-m="sleep">睡眠</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div style="flex:1;font-size:13px;color:var(--fg2);line-height:1.5" id="pwnow">还没定时间</div>
+      <button class="mini2 ghost" id="pwoff">取消计划</button>
+    </div>
+    <div class="foot">到点前 60 秒电脑上会提示一次，那时按「取消计划」还来得及；真到点了，系统还会留 30 秒可以撤。</div>
   </div>
 </div>
 
@@ -1380,7 +1403,7 @@ function pwAgo(s){
 function pwPaint(j){
   if(!j) return;
   pwOn = !!j.on;
-  var hint = $("pwhint"), now = $("pwnow"), off = $("pwoff");
+  var hint = $("pwhint"), now = $("pwnow"), off = $("pwoff"), line = $("pwline");
   if(!hint || !now) return;
   if(j.on){
     hint.textContent = (j.mode_text || "关机") + " · " + (j.at_text || "");
@@ -1389,12 +1412,21 @@ function pwPaint(j){
       "（" + (j.at_text || "") + "）";
     now.style.color = (j.left <= 60) ? "var(--warn)" : "";
     off.disabled = false;
+    if(line){
+      line.textContent = (j.mode_text || "关机") + " · " + (j.at_text || "") +
+        "（还剩 " + pwAgo(j.left) + "）";
+      line.style.color = (j.left <= 60) ? "var(--warn)" : "";
+    }
   }else{
     hint.textContent = j.off ? "电脑端没接上" : "没定";
     hint.style.color = "";
     now.textContent = "还没定时间";
     now.style.color = "";
     off.disabled = true;
+    if(line){
+      line.textContent = j.off ? "电脑端没接上" : "还没定时间";
+      line.style.color = "";
+    }
   }
 }
 async function pwState(){
@@ -1449,6 +1481,14 @@ document.querySelectorAll("#pwmode button").forEach(function(b){
   };
   pwState();
   setInterval(function(){ if(curPage === 0) pwState(); }, 3000);
+})();
+(function(){
+  // 状态页只留一行入口：这些按钮点一下电脑就动手，摊在首页太容易误触
+  var btn = $("pwopen"), sheet = $("pwsheet"), close = $("pwclose");
+  if(!btn || !sheet || !close) return;
+  btn.onclick = function(){ sheet.classList.add("on"); pwState(); };
+  close.onclick = function(){ sheet.classList.remove("on"); };
+  sheet.onclick = function(e){ if(e.target === sheet) sheet.classList.remove("on"); };
 })();
 </script>
 </body></html>
