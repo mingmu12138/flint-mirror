@@ -139,6 +139,9 @@ def test_wiring() -> None:
     check("主窗口建了计时器", "self.power = powerplan.Plan(self)" in lan or
           "self.power = powerplan.Plan(self)" in gui, True)
     check("桥拿到的是同一个", "self.lan.power = getattr(self.win, \"power\", None)" in gui, True)
+    # ToolsCard 比 Plan 先构造，上面那行拿到的是 None；必须有人事后补挂
+    check("计时器建好后补挂给桥", "self.tools_card.lan.power = self.power" in gui, True)
+    check("手机页面有常驻提示", 'id="pwisle"' in lan, True)
     check("托盘有入口", "set_power_plan(30, \"off\")" in gui, True)
     check("到点前有提示", 'notify("phone.power_soon"' in gui, True)
 
