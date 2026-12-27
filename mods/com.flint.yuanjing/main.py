@@ -294,7 +294,7 @@ def _pick_local_ip(parent, port: int):
     v.setSpacing(8)
 
     tip = QtWidgets.QLabel(
-        "下面这些是本机的内网地址。隧道软件（ZeroTier / Tailscale 等）的那一条通常排在最前。\n"
+        "下面这些是本机的内网地址。隧道软件（Tailscale / ZeroTier 等）的那一条通常排在最前。\n"
         "选错了手机连不上，但不会弄坏别的东西，随时可以回来换。"
     )
     tip.setWordWrap(True)
@@ -339,7 +339,7 @@ def _wan_help(parent=None):
     不写进 README 就完了 —— 大多数人不会去翻仓库。这里把步骤摊开，
     防火墙那条命令做成可复制，省得手打。
     """
-    from PySide6 import QtGui, QtWidgets
+    from PySide6 import QtCore, QtGui, QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
     dlg.setWindowTitle("手机在外面也能连")
@@ -357,7 +357,8 @@ def _wan_help(parent=None):
 
     sub = QtWidgets.QLabel(
         "燧镜不提供通道，也不代管账号 —— 这里只认一条你自己拿到的地址。\n"
-        "下面这套用 ZeroTier 组一张私有网：只有你自己的设备在里头，别人扫不到、也进不来。"
+        "下面这套用 Tailscale 组一张私有网：两台设备登同一个账号，就自动在同一张网里，"
+        "不用建网络，也不用去控制台勾授权。"
     )
     sub.setWordWrap(True)
     outer.addWidget(sub)
@@ -372,22 +373,24 @@ def _wan_help(parent=None):
     box.setSpacing(14)
 
     steps = [
-        ("1  ·  两端装上 ZeroTier",
-         "电脑和手机各装一个（zerotier.com，免费版够用）。装完电脑托盘会出现一个小图标。"),
-        ("2  ·  建一个网络，记下编号",
-         "手机或电脑浏览器打开 my.zerotier.com → Create A Network。"
-         "页面顶部那串 16 位十六进制字符就是网络编号。"),
-        ("3  ·  两端加入同一个编号",
-         "电脑：右键托盘图标 → Join Network，粘编号。\n"
-         "手机：ZeroTier App 右上 + → 粘编号 → 打开那一行的开关，允许 VPN 授权。"),
-        ("4  ·  回控制台勾授权（最容易漏）",
-         "my.zerotier.com 那个网络页面往下滚到 Members，两条设备最左边的 Auth 都要勾上。\n"
-         "不勾的话，两端都显示 ONLINE，但互相不通。"),
-        ("5  ·  放行电脑的端口",
-         "Windows 会把 ZeroTier 网卡当成公用网络，入站默认被挡。用管理员权限的 PowerShell 跑："),
-        ("6  ·  把电脑的地址填进上面的框",
-         "电脑上能看到自己在这张网里的地址，形如 10.x.x.x。"
-         "按「地址:端口」填进「外网地址」，点「用这个地址出二维码」，页面顶部切到「在外 · 外网」。"),
+        ("1  ·  两端装上 Tailscale",
+         "电脑：pkgs.tailscale.com 下 Windows 版，装完托盘里有个图标。\n"
+         "手机：应用商店搜 Tailscale；商店里没有的话，去 pkgs.tailscale.com/stable/ "
+         "拿最新的 tailscale-android-universal-版本号.apk 直接装。"),
+        ("2  ·  两端登同一个账号",
+         "电脑：命令行跑 tailscale up，会给一条登录链接，浏览器打开登一下。\n"
+         "手机：打开 App 点 Sign in，登同一个账号。\n"
+         "两边必须是同一个账号，才会落在同一张网里。"),
+        ("3  ·  看两端都在线",
+         "电脑：tailscale status，会列出两台设备，各有一个 100 开头的地址。\n"
+         "手机：App 里那个开关拨到 Connected，设备列表里两台都是绿点。"),
+        ("4  ·  把电脑的地址填进上面的框",
+         "电脑上跑 tailscale ip -4，拿到形如 100.x.x.x 的地址。"
+         "按「地址:8848」填进「外网地址」，点「用这个地址出二维码」，"
+         "页面顶部切到「在外 · 外网」。"),
+        ("5  ·  连不上时再放行端口",
+         "燧镜的「放行防火墙」已经包含 Tailscale 用的 100.64.0.0/10 网段，一般不用手动加。"
+         "如果还是连不上，用管理员权限的 PowerShell 跑："),
     ]
 
     for title, body in steps:
@@ -414,15 +417,69 @@ def _wan_help(parent=None):
             port.setWordWrap(True)
             box.addWidget(port)
 
+    # 备选方案收起来。ZeroTier 在运营商级 NAT（多数手机流量）下打洞成功率很低，
+    # 但别人网络环境不同、也有人已经在用，所以不删，只是降到折叠里。
+    alt = QtWidgets.QPushButton("备选：用 ZeroTier（点开看）")
+    alt.setCheckable(True)
+    alt.setFlat(True)
+    alt.setCursor(QtCore.Qt.PointingHandCursor)
+    alt.setStyleSheet("text-align:left; border:none; padding:6px 0; font-weight:600;")
+    box.addWidget(alt)
+
+    alt_box = QtWidgets.QWidget()
+    alt_lay = QtWidgets.QVBoxLayout(alt_box)
+    alt_lay.setContentsMargins(0, 0, 0, 0)
+    alt_lay.setSpacing(8)
+    alt_box.setVisible(False)
+
+    alt_steps = [
+        ("两端装上 ZeroTier",
+         "电脑和手机各装一个（zerotier.com，免费版够用）。"),
+        ("建一个网络，记下编号",
+         "手机或电脑浏览器打开 my.zerotier.com → Create A Network，"
+         "页面顶部那串 16 位十六进制字符就是网络编号。"),
+        ("两端加入同一个编号",
+         "电脑：右键托盘图标 → Join Network，粘编号。\n"
+         "手机：ZeroTier App 右上 + → 粘编号 → 打开那一行的开关，允许 VPN 授权。"),
+        ("回控制台勾授权（最容易漏）",
+         "my.zerotier.com 那个网络页面往下滚到 Members，两条设备最左边的 Auth 都要勾上。"
+         "不勾的话，两端都显示 ONLINE，但互相不通。"),
+        ("把电脑在网里的地址填进上面的框",
+         "形如 10.x.x.x，按「地址:端口」填进「外网地址」。"),
+    ]
+    for alt_title, alt_body in alt_steps:
+        at = QtWidgets.QLabel("· " + alt_title)
+        aft = at.font()
+        aft.setBold(True)
+        at.setFont(aft)
+        alt_lay.addWidget(at)
+        ab = QtWidgets.QLabel(alt_body)
+        ab.setWordWrap(True)
+        alt_lay.addWidget(ab)
+
+    alt_warn = QtWidgets.QLabel(
+        "注意：ZeroTier 在运营商级 NAT（多数手机流量）下打洞成功率很低，"
+        "常见现象是两端都显示在线、但互相 ping 不通。这种情况只有上面那套 Tailscale 走得通。"
+    )
+    alt_warn.setWordWrap(True)
+    alt_lay.addWidget(alt_warn)
+    box.addWidget(alt_box)
+
+    def _toggle_alt(on):
+        alt_box.setVisible(bool(on))
+        alt.setText("收起 ZeroTier" if on else "备选：用 ZeroTier（点开看）")
+
+    alt.toggled.connect(_toggle_alt)
+
     faq = QtWidgets.QLabel(
         "<b>这个地址别人能用吗？</b><br>"
-        "不能。它是你 ZeroTier 网络里的私有地址，不在你这张网里的设备根本路由不到，"
+        "不能。它是你这张私有网里的地址，不在你网里的设备根本路由不到，"
         "连超时都算轻的。<br><br>"
         "<b>地址会变吗？</b><br>"
-        "同一台电脑一般不改变。换电脑、删掉成员重新加、换一张网络才会变。"
-        "想彻底钉死，可以在控制台给那台设备指定固定地址。<br><br>"
+        "Tailscale 的 100.x 地址是跟着设备走的，一般不变；换设备、重新登录账号才会变。"
+        "局域网地址由路由器分配，偶尔会变。<br><br>"
         "<b>别人也想用这个功能怎么办？</b><br>"
-        "他自己装、自己建网络、填他自己的地址。燧镜不共用账号，也不碰任何人的隧道进程。"
+        "他自己装、自己建账号、填他自己的地址。燧镜不共用账号，也不碰任何人的隧道进程。"
     )
     faq.setWordWrap(True)
     box.addWidget(faq)
