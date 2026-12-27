@@ -20,6 +20,10 @@ NAME = "settings.json"
 _DEFAULTS: Dict[str, Any] = {
     "public_host": "",      # 外网地址，形如 xxx.natfrp.cloud:12345
     "hint_seen": False,     # 「外网地址」那行提示点掉过没，只出一次
+    # 连接码和 token 要沿用：手机 App 里存的是带码带 token 的完整地址，
+    # 每次启动换一套，等于让存下来的地址当场失效。
+    "code": "",
+    "token": "",
 }
 
 
