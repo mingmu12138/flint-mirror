@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.flint.phone"
-    android:versionCode="19"
-    android:versionName="1.0.18"
+    android:versionCode="25"
+    android:versionName="1.0.24"
     android:installLocation="auto">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
@@ -33,6 +33,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- flint://yj?u=<整条链接>：聊天里点一下就直进远镜 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="flint" android:host="yj" />
             </intent-filter>
         </activity>
 
