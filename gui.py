@@ -113,7 +113,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.20.0"
+APP_VERSION = "v1.20.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -11318,8 +11318,9 @@ class ClipDialog(QtWidgets.QDialog):
         self.fw_btn = QtWidgets.QPushButton("放行")
         self.fw_btn.setObjectName("Mini")
         self.fw_btn.setToolTip(
-            "只放行同一网段的连接（TCP 8848-8870 + 自动发现用的 UDP 8849），"
-            "外面的人还是进不来。点完会弹一次管理员确认，点「是」")
+            "放行局域网和 Tailscale / ZeroTier 这类虚拟网卡的连接"
+            "（TCP 8848-8870 + 自动发现用的 UDP 8849），公网上的机器还是进不来。"
+            "点完会弹一次管理员确认，点「是」")
         self.fw_btn.clicked.connect(self._allow_fw)
         fb.addWidget(self.fw_btn)
         lay.addWidget(self.fw_box)
@@ -17361,6 +17362,12 @@ class MainWindow(QtWidgets.QWidget):
         self.power.warn.connect(self._on_power_warn)
         self.power.fire.connect(self._on_power_fired)
         self.power.changed.connect(self._on_power_changed)
+        # ToolsCard 比这里先构造，那边 getattr(self.win, "power", None) 拿到的是 None，
+        # 手机端就一直显示「电脑端没接上」。计时器建好后补挂一次引用。
+        try:
+            self.tools_card.lan.power = self.power
+        except Exception:  # noqa: BLE001
+            pass
 
         # 远镜外网连入：模组那边只记数，通知归中枢管（重通知）。
         # 6 秒一轮，够快，又不至于每分钟几十次去问模组。
