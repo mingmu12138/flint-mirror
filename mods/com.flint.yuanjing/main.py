@@ -21,11 +21,38 @@ _STATE = {"text": "未启用", "error": ""}
 
 PORT = 8088   # 首选；被占用就往后顺延（独立版远镜常驻时也能一起跑）
 
+# 宿主重复扫描时会把同一个模组 exec 好几遍，每份都起一次服务，
+# 结果 8088 / 8089 / 8090 三份并存，各自一套连接码和 token，
+# 窗口里显示的备用码可能属于另一份，照着输就报码不对。
+# 这里只认第一份：后面几份把自己的 on_load 转给第一份去做，
+# 于是页面、服务、连接码全都还是同一个，端口也就只有一个了。
+_INST_KEY = "flint_yuanjing.instance"
+_SELF = sys.modules.get(__name__)
+_FIRST = sys.modules.get(_INST_KEY)
+_DUP = _FIRST is not None and _FIRST is not _SELF
+if not _DUP:
+    sys.modules[_INST_KEY] = _SELF if _SELF is not None else object()
+
 
 # ---------------- 宿主钩子 ----------------
+_LOADED = False
+
+
 def on_load(host):
-    global _HOST
+    global _HOST, _LOADED
     _HOST = host
+    if _DUP:
+        # 复用第一份：它会重新注册一次页面（同 key 覆盖，指向同一份状态），
+        # 不会起第二个服务。
+        try:
+            _FIRST.on_load(host)
+            host.log.info("远镜重复载入，已复用同一份实例（端口不重复占）")
+        except Exception:
+            try:
+                host.log.error("远镜复用第一份失败", exc=True)
+            except Exception:
+                pass
+        return
     root = Path(__file__).resolve().parent
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
@@ -36,20 +63,31 @@ def on_load(host):
         host.paths.data_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+    # 页面每次都注册：同一个 key 覆盖，指向的还是同一份状态，重复注册无害。
     host.ui.register_page("flint_yuanjing", _build_page)
+    if _LOADED:
+        # 宿主又扫了一遍。服务该不该在跑，第一次加载时已经定过了，
+        # 这里再动就把用户手动「停止」的服务又拉起来了。
+        return
+    _LOADED = True
     for name in ("aiohttp", "cryptography", "dxcam", "segno"):
         try:
             __import__(name)
             host.log.info(f"依赖 {name} 可用")
         except Exception as e:
             host.log.error(f"依赖 {name} 不可用：{e}")
-    if os.environ.get("YJ_AUTOSTART") == "1":
-        try:
-            _start()
-            host.log.info("自检：已自动启动远镜服务")
-        except Exception:
-            host.log.error("自检：自动启动失败", exc=True)
-    host.log.info("远镜载入完成（服务未启动，等用户点启用）")
+    # 加载完就把服务挂起来。用户已经在模组里启用过远镜，手机那头随时可能来连；
+    # 如果非要他先点开窗口再点「启用」，人走开了、窗口关了，8088 就是空的，
+    # 手机那边只会一直连不上（浏览器报「网页拒绝了您的访问」）。
+    # 不想让它常驻，窗口里点「停止」即可，本次运行就不会再自己起来。
+    try:
+        _start()
+        srv = _SRV
+        url = getattr(srv, "url", "") if srv is not None else ""
+        host.log.info(f"远镜随模组自动启动：{url}（端口 {getattr(srv, 'port', '?')}）")
+    except Exception:
+        host.log.error("远镜自动启动失败", exc=True)
+    host.log.info("远镜载入完成")
 
 
 def on_enable():
@@ -63,6 +101,11 @@ def on_disable():
 
 def on_unload():
     _stop()
+    if not _DUP:
+        try:
+            sys.modules.pop(_INST_KEY, None)
+        except Exception:
+            pass
 
 
 # ---------------- 服务生命周期 ----------------
@@ -105,6 +148,16 @@ def _start():
     with _LOCK:
         if _SRV is not None and _THREAD is not None and _THREAD.is_alive():
             return _SRV
+        # 常驻进程已经守住了 8088：认它的，别再起第二份顺延到 8089。
+        # 两份服务虽然是同一套码，但端口不同，界面显示的地址会跟实际用的对不上。
+        if _external_alive():
+            _STATE["text"] = "远镜在常驻服务里跑着（8088）"
+            _STATE["error"] = ""
+            try:
+                _HOST.log.info("8088 已有远镜在跑（常驻服务），不再起第二份")
+            except Exception:  # noqa: BLE001
+                pass
+            return None
         from yj.inputwin import InputInjector
         from yj.server import RemoteServer
 
@@ -137,6 +190,42 @@ def _stop():
     _STATE["error"] = ""
 
 
+_EXT_TTL = 3.0
+_EXT_CACHE = {"t": 0.0, "v": False}
+
+
+def _external_alive() -> bool:
+    """8088 上是不是已经有远镜在跑（常驻进程起的）。
+
+    模组只在打开「模组」页那一刻才被加载，人一走服务就断；
+    所以另有一个常驻进程守着 8088。这里把它认出来，别再起第二份顺延到 8089。
+    手机页会频繁来问状态，所以结果缓存几秒，别每次都真发一次请求。
+    """
+    import json
+    import ssl
+    import time as _t
+    import urllib.request
+
+    now = _t.time()
+    if now - _EXT_CACHE["t"] < _EXT_TTL:
+        return bool(_EXT_CACHE["v"])
+
+    ok = False
+    try:
+        from yj.config import APP_KEY
+
+        ctx = ssl._create_unverified_context()
+        url = f"https://127.0.0.1:{PORT}/api/token?k={APP_KEY}"
+        with urllib.request.urlopen(url, timeout=2.0, context=ctx) as r:
+            ok = bool(json.loads(r.read().decode("utf-8")).get("ok"))
+    except Exception:  # noqa: BLE001
+        ok = False
+
+    _EXT_CACHE["t"] = _t.time()
+    _EXT_CACHE["v"] = ok
+    return ok
+
+
 def _running() -> bool:
     return _SRV is not None and _THREAD is not None and _THREAD.is_alive()
 
@@ -148,24 +237,66 @@ def status() -> dict:
     不用退出去再扫一次码。
     """
     srv = _SRV
-    on = _running() and srv is not None
+    running = _running() and srv is not None
+    ext = (not running) and _external_alive()
+    on = running or ext
     try:
         from yj.settings import get as _get
 
         pub_host = str(_get("public_host", "") or "")
+        kept_code = str(_get("code", "") or "")
+        kept_token = str(_get("token", "") or "")
     except Exception:  # noqa: BLE001
-        pub_host = ""
+        pub_host, kept_code, kept_token = "", "", ""
+
+    if running:
+        lan_url = srv.url
+        try:
+            wan_url = srv.public_url or ""
+        except Exception:  # noqa: BLE001
+            wan_url = ""
+        port = int(getattr(srv, "port", 0) or 0)
+        code = getattr(srv, "code", "") or ""
+        hits = int(getattr(srv, "wan_hits", 0))
+        wip = str(getattr(srv, "wan_last_ip", ""))
+    else:
+        lan_url = ""
+        wan_url = ""
+        if ext:
+            # 常驻那份读写的是同一份 settings，码和 token 一模一样，两条链接都拼得出来
+            try:
+                from yj import publicurl
+                from yj.config import lan_ip
+
+                if kept_code and kept_token:
+                    try:
+                        lan_url = f"https://{lan_ip()}:{PORT}/c/{kept_code}?t={kept_token}"
+                    except Exception:  # noqa: BLE001
+                        lan_url = ""
+                    if pub_host:
+                        wan_url = publicurl.build(pub_host, kept_code, kept_token)
+            except Exception:  # noqa: BLE001
+                pass
+        port = PORT if ext else 0
+        code = kept_code if ext else ""
+        hits = 0
+        wip = ""
+
     return {
         "on": bool(on),
-        "url": srv.url if on else "",
-        "port": int(getattr(srv, "port", 0) or 0) if on else 0,
-        "code": getattr(srv, "code", "") if on else "",
+        # 局域网那条永远更快（几毫秒），优先给它；外网那条只用来兜底。
+        # 反过来会出事：在家也拿隧道地址连，隧道不一定直连，很可能绕到国外中继，
+        # 画面就成了几百毫秒的幻灯片。
+        "url": lan_url or wan_url,
+        "lan_url": lan_url,
+        "port": port,
+        "code": code,
         # 外网那条：没启用服务就没有 code/token，链接也就拼不出来，
         # 但地址本身要能显示出来，方便用户进去改
         "public_host": pub_host,
-        "public_url": srv.public_url if on else "",
-        "wan_hits": int(getattr(srv, "wan_hits", 0)) if on else 0,
-        "wan_ip": str(getattr(srv, "wan_last_ip", "")) if on else "",
+        "public_url": wan_url,
+        "wan_hits": hits,
+        "wan_ip": wip,
     }
 
 
@@ -626,8 +757,11 @@ def _build_page():
     wrow2.setSpacing(6)
     b_wsave = QtWidgets.QPushButton("用这个地址出二维码")
     b_wcopy = QtWidgets.QPushButton("复制外网链接")
+    b_wapp = QtWidgets.QPushButton("复制 App 直连")
+    b_wapp.setToolTip("发到聊天里点一下，直接进 App 的远镜，不用扫码")
     wrow2.addWidget(b_wsave, 2)
     wrow2.addWidget(b_wcopy, 1)
+    wrow2.addWidget(b_wapp, 1)
     wl.addLayout(wrow2)
 
     wtip = QtWidgets.QLabel(
@@ -685,7 +819,7 @@ def _build_page():
         body.setVisible(live)
         start_btn.setVisible(not live)
         # 没启用就别让人点这些：点了没反应比灰着更让人犯嘀咕
-        for b in (b_copy, b_code, b_stop, b_wcopy):
+        for b in (b_copy, b_code, b_stop, b_wcopy, b_wapp):
             b.setEnabled(live)
 
         host = publicurl.display(wink.text())
@@ -750,13 +884,10 @@ def _build_page():
         status.setText("地址已复制到剪贴板")
 
     def on_newcode():
-        import secrets
-
         srv = _SRV
         if srv is None:
             return
-        srv.token = secrets.token_urlsafe(8)
-        srv.code = f"{secrets.randbelow(10000):04d}"
+        srv.rotate_creds()
         refresh()
         status.setText("换了新码，手机要重新扫一次")
 
@@ -849,6 +980,19 @@ def _build_page():
         QtWidgets.QApplication.clipboard().setText(url)
         wstate.setText("外网链接已复制")
 
+    def on_wapp():
+        srv = _SRV
+        url = srv.public_url if (srv is not None and _running()) else ""
+        if not url:
+            wstate.setText("先启用远镜 —— 链接里的码是现生成的")
+            return
+        import urllib.parse
+
+        QtWidgets.QApplication.clipboard().setText(
+            "flint://yj?u=" + urllib.parse.quote(url, safe="")
+        )
+        wstate.setText("App 直连链接已复制 · 发到聊天里点一下就进")
+
     def on_hint_ok():
         hint_row.setVisible(False)
         try:
@@ -869,6 +1013,7 @@ def _build_page():
     b_test.clicked.connect(on_wtest)
     b_pick.clicked.connect(on_wpick)
     b_wcopy.clicked.connect(on_wcopy)
+    b_wapp.clicked.connect(on_wapp)
     b_hint_ok.clicked.connect(on_hint_ok)
 
     start_btn.clicked.connect(on_start)
