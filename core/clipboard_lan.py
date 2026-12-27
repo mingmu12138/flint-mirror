@@ -342,7 +342,7 @@ body.pw-isle .head{padding-top:50px}
 
 <div class="head">
   <h1>燧镜<span id="dot" class="dot"></span></h1>
-  <div class="sub">同一个 WiFi 内直连，不走公网，不经过任何服务器</div>
+  <div class="sub" id="subline">正在连接…</div>
   <div class="ver" id="appver"></div>
 </div>
 
@@ -789,8 +789,17 @@ if(yjBtn){
     }
     fetch("/api/yuanjing?t=" + T, {cache: "no-store"}).then(function(r){ return r.json(); })
       .then(function(d){
-        if(d && d.on && d.url){ window.FlintNative.startYuanJing(d.url); return; }
-        alert("电脑那头远镜没开起来。看下装的是不是 v1.14.3，或者电脑上主页点一下「远镜」。");
+        if(!(d && d.on)){ alert("电脑那头远镜没开起来。看下装的是不是 v1.14.3，或者电脑上主页点一下「远镜」。"); return; }
+        /* 你在哪条路上进的这一页，远镜就走哪条路回去。
+           在家用 192.168.x 进来就给局域网地址，在外用 100.x / 域名进来就给外网地址，
+           不能再一律给 192.168.x —— 在外面拿这个地址连，只会一直黑屏。 */
+        var hn = location.hostname || "";
+        var isLan = /^192\.168\./.test(hn) || /^10\./.test(hn) || /^127\./.test(hn)
+                 || /^169\.254\./.test(hn) || hn === "localhost"
+                 || /^172\.(1[6-9]|2\d|3[01])\./.test(hn);
+        var pick = isLan ? d.url : (d.public_url || "");
+        if(!pick){ alert("电脑那头没配外网地址。电脑上打开「远镜」，在「在外 · 外网」里填一次再保存。"); return; }
+        window.FlintNative.startYuanJing(pick);
       })
       .catch(function(){ alert("问不到电脑那头的远镜，检查一下是不是断开了。"); });
   };
@@ -1385,6 +1394,23 @@ if(Q.get("pg")) gotoPage(+Q.get("pg"));
     while (out.length < 3) out.push(0);
     return out.slice(0, 3);
   }
+
+  // 顶部那行说明：按当前访问地址自动换措辞（局域网 / Tailscale / 公网）
+  (function () {
+    var el = document.getElementById("subline");
+    if (!el) return;
+    var h = location.hostname || "";
+    var isLan = /^(localhost|127\.0\.0\.1)$/i.test(h)
+      || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+    // 100.64.0.0/10 是 Tailscale 自己的网段
+    var isTs = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
+    el.textContent = isLan
+      ? "同一个 WiFi 内直连，不走公网，不经过任何服务器"
+      : (isTs
+        ? "经 Tailscale 连回电脑，打洞直连最快，走中继会慢"
+        : "经公网直连你的电脑");
+  })();
 
   function fillVer(j) {
     if (!j || !j.version) return;
