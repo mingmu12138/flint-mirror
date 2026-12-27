@@ -204,6 +204,243 @@ def _qr_pixmap(url: str, px: int = 168):
     return None
 
 
+def _is_private_v4(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    if a == 10:
+        return True
+    if a == 172 and 16 <= b <= 31:
+        return True
+    if a == 192 and b == 168:
+        return True
+    if a == 100 and 64 <= b <= 127:      # CGNAT：Tailscale 走这段
+        return True
+    if a == 169 and b == 254:
+        return True
+    return False
+
+
+def _local_ip_list():
+    """本机的私有网段地址，带适配器名。
+
+    用户填外网框时最常卡在「我该填哪个」—— 与其让他去 ipconfig 里翻，
+    不如把候选列出来，ZeroTier / Tailscale 的排最前，一眼就能挑。
+    """
+    import re
+    import subprocess
+
+    try:
+        raw = subprocess.run(
+            ["ipconfig"], capture_output=True, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except Exception:
+        return []
+    txt = raw.decode("gbk", "ignore") or raw.decode("utf-8", "ignore")
+    out, cur = [], ""
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.endswith(":") and ("适配器" in s or "adapter" in s.lower()):
+            cur = s.rstrip(":").strip()
+            continue
+        m = re.search(r"IPv4[^:：]*[:：]\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})", s)
+        if not m:
+            continue
+        ip = m.group(1)
+        if ip.startswith("127.") or not _is_private_v4(ip):
+            continue
+        if any(ip == x[1] for x in out):
+            continue
+        out.append((cur or "未知适配器", ip))
+
+    def rank(item):
+        name, ip = item
+        low = name.lower()
+        score = 0
+        if "zerotier" in low or "tailscale" in low or "frp" in low:
+            score -= 3
+        if ip.startswith("100."):
+            score -= 2
+        elif ip.startswith("10."):
+            score -= 1
+        return score
+
+    out.sort(key=rank)
+    return out
+
+
+def _pick_local_ip(parent, port: int):
+    """从候选里挑一条，返回「地址:端口」；取消返回 None。"""
+    from PySide6 import QtWidgets
+
+    cands = _local_ip_list()
+    if not cands:
+        QtWidgets.QMessageBox.information(
+            parent, "没找到",
+            "本机没读到可用的内网地址。\n如果隧道软件还没装，先点右上角「?」看怎么弄。",
+        )
+        return None
+
+    dlg = QtWidgets.QDialog(parent)
+    dlg.setWindowTitle("取本机地址")
+    dlg.resize(580, 320)
+    v = QtWidgets.QVBoxLayout(dlg)
+    v.setContentsMargins(14, 12, 14, 12)
+    v.setSpacing(8)
+
+    tip = QtWidgets.QLabel(
+        "下面这些是本机的内网地址。隧道软件（ZeroTier / Tailscale 等）的那一条通常排在最前。\n"
+        "选错了手机连不上，但不会弄坏别的东西，随时可以回来换。"
+    )
+    tip.setWordWrap(True)
+    tip.setStyleSheet("font-size:11px;")
+    v.addWidget(tip)
+
+    lst = QtWidgets.QListWidget()
+    for name, ip in cands:
+        it = QtWidgets.QListWidgetItem(f"{ip}:{port}    ·    {name}")
+        it.setData(0x0100, f"{ip}:{port}")
+        lst.addItem(it)
+    lst.setCurrentRow(0)
+    v.addWidget(lst, 1)
+
+    foot = QtWidgets.QHBoxLayout()
+    foot.addStretch(1)
+    b_ok = QtWidgets.QPushButton("用这条")
+    b_ok.setDefault(True)
+    b_cancel = QtWidgets.QPushButton("取消")
+    foot.addWidget(b_ok)
+    foot.addWidget(b_cancel)
+    v.addLayout(foot)
+
+    picked = {"v": None}
+
+    def take():
+        it = lst.currentItem()
+        if it is not None:
+            picked["v"] = it.data(0x0100)
+        dlg.accept()
+
+    b_ok.clicked.connect(take)
+    b_cancel.clicked.connect(dlg.reject)
+    lst.itemDoubleClicked.connect(lambda _it: take())
+    dlg.exec()
+    return picked["v"]
+
+
+def _wan_help(parent=None):
+    """「?」：怎么弄一条能让手机在外面连进来的通道。
+
+    不写进 README 就完了 —— 大多数人不会去翻仓库。这里把步骤摊开，
+    防火墙那条命令做成可复制，省得手打。
+    """
+    from PySide6 import QtGui, QtWidgets
+
+    dlg = QtWidgets.QDialog(parent)
+    dlg.setWindowTitle("手机在外面也能连")
+    dlg.resize(620, 640)
+    outer = QtWidgets.QVBoxLayout(dlg)
+    outer.setContentsMargins(18, 16, 18, 14)
+    outer.setSpacing(10)
+
+    head = QtWidgets.QLabel("手机在外面也能连")
+    f = head.font()
+    f.setPointSize(14)
+    f.setBold(True)
+    head.setFont(f)
+    outer.addWidget(head)
+
+    sub = QtWidgets.QLabel(
+        "燧镜不提供通道，也不代管账号 —— 这里只认一条你自己拿到的地址。\n"
+        "下面这套用 ZeroTier 组一张私有网：只有你自己的设备在里头，别人扫不到、也进不来。"
+    )
+    sub.setWordWrap(True)
+    outer.addWidget(sub)
+
+    # 内容可能比窗口高，套一层滚动
+    scroll = QtWidgets.QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+    inner = QtWidgets.QWidget()
+    box = QtWidgets.QVBoxLayout(inner)
+    box.setContentsMargins(0, 0, 6, 0)
+    box.setSpacing(14)
+
+    steps = [
+        ("1  ·  两端装上 ZeroTier",
+         "电脑和手机各装一个（zerotier.com，免费版够用）。装完电脑托盘会出现一个小图标。"),
+        ("2  ·  建一个网络，记下编号",
+         "手机或电脑浏览器打开 my.zerotier.com → Create A Network。"
+         "页面顶部那串 16 位十六进制字符就是网络编号。"),
+        ("3  ·  两端加入同一个编号",
+         "电脑：右键托盘图标 → Join Network，粘编号。\n"
+         "手机：ZeroTier App 右上 + → 粘编号 → 打开那一行的开关，允许 VPN 授权。"),
+        ("4  ·  回控制台勾授权（最容易漏）",
+         "my.zerotier.com 那个网络页面往下滚到 Members，两条设备最左边的 Auth 都要勾上。\n"
+         "不勾的话，两端都显示 ONLINE，但互相不通。"),
+        ("5  ·  放行电脑的端口",
+         "Windows 会把 ZeroTier 网卡当成公用网络，入站默认被挡。用管理员权限的 PowerShell 跑："),
+        ("6  ·  把电脑的地址填进上面的框",
+         "电脑上能看到自己在这张网里的地址，形如 10.x.x.x。"
+         "按「地址:端口」填进「外网地址」，点「用这个地址出二维码」，页面顶部切到「在外 · 外网」。"),
+    ]
+
+    for title, body in steps:
+        t = QtWidgets.QLabel(title)
+        ft = t.font()
+        ft.setBold(True)
+        t.setFont(ft)
+        box.addWidget(t)
+
+        b = QtWidgets.QLabel(body)
+        b.setWordWrap(True)
+        box.addWidget(b)
+
+        if title.startswith("5"):
+            cmd = QtWidgets.QLineEdit(
+                'netsh advfirewall firewall add rule name="FlintMirror YuanJing 8088" '
+                "dir=in action=allow protocol=TCP localport=8088"
+            )
+            cmd.setReadOnly(True)
+            cmd.setCursorPosition(0)
+            cmd.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+            box.addWidget(cmd)
+            port = QtWidgets.QLabel("端口不是 8088 的话，改成远镜面板上显示的那个数字。")
+            port.setWordWrap(True)
+            box.addWidget(port)
+
+    faq = QtWidgets.QLabel(
+        "<b>这个地址别人能用吗？</b><br>"
+        "不能。它是你 ZeroTier 网络里的私有地址，不在你这张网里的设备根本路由不到，"
+        "连超时都算轻的。<br><br>"
+        "<b>地址会变吗？</b><br>"
+        "同一台电脑一般不改变。换电脑、删掉成员重新加、换一张网络才会变。"
+        "想彻底钉死，可以在控制台给那台设备指定固定地址。<br><br>"
+        "<b>别人也想用这个功能怎么办？</b><br>"
+        "他自己装、自己建网络、填他自己的地址。燧镜不共用账号，也不碰任何人的隧道进程。"
+    )
+    faq.setWordWrap(True)
+    box.addWidget(faq)
+    box.addStretch(1)
+
+    scroll.setWidget(inner)
+    outer.addWidget(scroll, 1)
+
+    foot = QtWidgets.QHBoxLayout()
+    foot.addStretch(1)
+    ok = QtWidgets.QPushButton("知道了")
+    ok.setMinimumWidth(96)
+    ok.clicked.connect(dlg.accept)
+    foot.addWidget(ok)
+    outer.addLayout(foot)
+    return dlg
+
+
 def _build_page():
     from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -239,6 +476,12 @@ def _build_page():
         b.setMinimumHeight(30)
         seg2.addWidget(b, 1)
     b_lan.setChecked(True)
+    # 问号就在二维码上方：想在外面连的人，第一个动作是「这怎么弄」
+    b_help = QtWidgets.QPushButton("?")
+    b_help.setFixedSize(30, 30)
+    b_help.setToolTip("手机在外面怎么连？点开看步骤")
+    b_help.clicked.connect(lambda: _wan_help(w).exec())
+    seg2.addWidget(b_help)
     lay.addWidget(seg2w)
 
     # 未启用时的大按钮
@@ -313,6 +556,10 @@ def _build_page():
     wink.setPlaceholderText("xxx.natfrp.cloud:12345")
     wink.setText(str(ycfg.get("public_host", "") or ""))
     wrow.addWidget(wink, 1)
+    b_pick = QtWidgets.QPushButton("取本机")
+    b_pick.setFixedWidth(76)
+    b_pick.setToolTip("列出这台电脑的内网地址，挑隧道软件给的那一条")
+    wrow.addWidget(b_pick)
     b_test = QtWidgets.QPushButton("测一下")
     b_test.setFixedWidth(76)
     wrow.addWidget(b_test)
@@ -552,10 +799,18 @@ def _build_page():
         except Exception:  # noqa: BLE001
             pass
 
+    def on_wpick():
+        port = getattr(_SRV, "port", PORT) or PORT
+        got = _pick_local_ip(w, port)
+        if got:
+            wink.setText(got)
+            on_wsave()
+
     b_lan.clicked.connect(lambda: pick("lan"))
     b_wan.clicked.connect(lambda: pick("wan"))
     b_wsave.clicked.connect(on_wsave)
     b_test.clicked.connect(on_wtest)
+    b_pick.clicked.connect(on_wpick)
     b_wcopy.clicked.connect(on_wcopy)
     b_hint_ok.clicked.connect(on_hint_ok)
 
