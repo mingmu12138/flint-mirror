@@ -7,13 +7,19 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
-MUTEX_NAME = "Local\\GameHub.Mutex.3843703688"
-CMD_FILE = Path(tempfile.gettempdir()) / "gamehub_command.json"
+# 自检 / 打包冒烟要能起一份独立的，不然用户机器上开着一个燧镜，冒烟实例
+# 抢不到锁就静默退了 —— 退出码还是 0，看上去像「通过了」。生产环境不设这两个
+# 环境变量，行为与以前完全一样。
+MUTEX_NAME = os.environ.get("FLINT_MUTEX_NAME") or "Local\\GameHub.Mutex.3843703688"
+CMD_FILE = Path(tempfile.gettempdir()) / (
+    os.environ.get("FLINT_CMD_FILE") or "gamehub_command.json"
+)
 ERROR_ALREADY_EXISTS = 183
 SYNCHRONIZE = 0x00100000
 
