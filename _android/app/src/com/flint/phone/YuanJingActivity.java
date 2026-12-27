@@ -23,21 +23,37 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * 燧镜手机版里的第二个功能：远镜（手机看电脑）。
  *
- * 同一个 APK、同一个包名，这里只是一个 WebView 壳：
- * 1) 记住上次那条链接（带连接码和 token），下次直接进；
- * 2) 自签证书直接放行；
- * 3) 全屏常亮。
+ * 同一个 APK、同一个包名，这里是一个 WebView 壳。v1.20.0 起存两组地址：
+ * 在家那条（局域网）和出门那条（外网 / 隧道），启动时先探局域网，
+ * 1.2 秒不通就自动切外网 —— 用户不用再记得手动改。
+ *
+ * 探测只做 TCP 握手，不发 HTTP 请求：远镜是「有连接才开始采集」，
+ * 发个请求过去等于让电脑开始推流。
  */
 public class YuanJingActivity extends Activity {
 
     private static final String PREF = "yuanjing";
-    private static final String KEY_HOST = "host";
-    private static final String KEY_PORT = "port";
-    private static final String KEY_URL = "url";
+
+    // 旧版只有一组，升级时按地址形态归到 lan 或 wan
+    private static final String OLD_URL = "url";
+    private static final String OLD_HOST = "host";
+    private static final String OLD_PORT = "port";
+
+    private static final String LAN = "lan";
+    private static final String WAN = "wan";
+
     private static final int DEFAULT_PORT = 8088;
+    private static final int PROBE_LAN_MS = 1200;
+    private static final int PROBE_WAN_MS = 2500;
 
     // 电脑端只认带这个头的请求；和 core/config.py 的 APP_KEY 必须一致
     private static final String APP_KEY = "yj-app-d41f7c82a6";
@@ -48,15 +64,21 @@ public class YuanJingActivity extends Activity {
     private SharedPreferences sp;
     private TextView gear;
 
+    // 上次探测结果，设置页直接显示，省得用户再猜一次
+    private volatile boolean okLan = false;
+    private volatile boolean okWan = false;
+    private volatile boolean probed = false;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        migrateLegacy();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         String direct = getIntent() == null ? null : getIntent().getStringExtra("url");
         if (direct != null && direct.trim().length() > 0) {
-            sp.edit().putString(KEY_URL, direct.trim()).apply();
+            saveDirect(direct.trim());
         }
 
         root = new FrameLayout(this);
@@ -110,36 +132,215 @@ public class YuanJingActivity extends Activity {
 
         setContentView(root);
         hideBars();
-
-        if (sp.getString(KEY_URL, "").length() == 0 && sp.getString(KEY_HOST, "").length() == 0) {
-            showSetup(false);
-        } else {
-            load();
-        }
+        boot();
     }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
-    private String url() {
-        String full = sp.getString(KEY_URL, "");
+    // ---------------- 地址存取 ----------------
+
+    private String urlOf(String slot) {
+        String full = sp.getString("url_" + slot, "");
         if (full.length() > 0) return full;
-        String host = sp.getString(KEY_HOST, "");
-        int port = sp.getInt(KEY_PORT, DEFAULT_PORT);
-        if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
-        return "https://" + host + ":" + port + "/";
+        String h = sp.getString("host_" + slot, "");
+        if (h.length() == 0) return null;
+        int port = sp.getInt("port_" + slot, DEFAULT_PORT);
+        if (h.contains(":") && !h.startsWith("[")) h = "[" + h + "]";
+        return "https://" + h + ":" + port + "/";
     }
 
-    private void load() {
-        String full = sp.getString(KEY_URL, "");
-        if (full.length() == 0 && sp.getString(KEY_HOST, "").length() == 0) {
+    private String endpoint(String slot) {
+        String full = sp.getString("url_" + slot, "");
+        String h = sp.getString("host_" + slot, "");
+        int port = sp.getInt("port_" + slot, DEFAULT_PORT);
+        if (h.length() == 0 && full.length() > 0) {
+            String[] hp = splitUrl(full);
+            if (hp == null) return "";
+            return hp[0] + ":" + hp[1];
+        }
+        if (h.length() == 0) return "";
+        return h + ":" + port;
+    }
+
+    private void saveSlot(String slot, String text) {
+        SharedPreferences.Editor e = sp.edit();
+        String[] hp = parseEndpoint(text);
+        if (hp == null) {
+            e.remove("url_" + slot).remove("host_" + slot).remove("port_" + slot).apply();
+            return;
+        }
+        e.remove("url_" + slot)
+                .putString("host_" + slot, hp[0])
+                .putInt("port_" + slot, parseInt(hp[1], DEFAULT_PORT))
+                .apply();
+    }
+
+    /** 扫码进来的整条链接：按地址形态猜它属于哪一条。
+     *  192.168 / 172.16-31 / 169.254 是家里的网；10.x、100.64-127 是隧道。 */
+    private void saveDirect(String url) {
+        String[] hp = splitUrl(url);
+        if (hp == null) return;
+        String slot = looksLocal(hp[0]) ? LAN : WAN;
+        sp.edit()
+                .putString("url_" + slot, url)
+                .putString("host_" + slot, hp[0])
+                .putInt("port_" + slot, parseInt(hp[1], DEFAULT_PORT))
+                .apply();
+    }
+
+    private void migrateLegacy() {
+        boolean done = sp.getString("host_" + LAN, "").length() > 0
+                || sp.getString("url_" + LAN, "").length() > 0
+                || sp.getString("host_" + WAN, "").length() > 0
+                || sp.getString("url_" + WAN, "").length() > 0;
+        if (done) return;
+
+        String u = sp.getString(OLD_URL, "");
+        String h = sp.getString(OLD_HOST, "");
+        if (u.length() == 0 && h.length() == 0) return;
+
+        SharedPreferences.Editor e = sp.edit();
+        if (u.length() > 0) {
+            String[] hp = splitUrl(u);
+            String slot = (hp != null && !looksLocal(hp[0])) ? WAN : LAN;
+            e.putString("url_" + slot, u);
+            if (hp != null) {
+                e.putString("host_" + slot, hp[0]);
+                e.putInt("port_" + slot, parseInt(hp[1], DEFAULT_PORT));
+            }
+        } else {
+            String slot = looksLocal(h) ? LAN : WAN;
+            e.putString("host_" + slot, h);
+            e.putInt("port_" + slot, sp.getInt(OLD_PORT, DEFAULT_PORT));
+        }
+        e.remove(OLD_URL).remove(OLD_HOST).remove(OLD_PORT).apply();
+    }
+
+    private static boolean looksLocal(String host) {
+        if (host == null) return true;
+        if (host.startsWith("192.168.")) return true;
+        if (host.startsWith("169.254.")) return true;
+        if (host.startsWith("172.")) {
+            int dot = host.indexOf('.', 4);
+            if (dot > 0) {
+                try {
+                    int b = Integer.parseInt(host.substring(4, dot));
+                    if (b >= 16 && b <= 31) return true;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return false;
+    }
+
+    private static int parseInt(String v, int fallback) {
+        try {
+            return Integer.parseInt(v);
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static String[] splitUrl(String url) {
+        try {
+            URI u = URI.create(url.trim());
+            String h = u.getHost();
+            if (h == null || h.length() == 0) return null;
+            int p = u.getPort();
+            if (p <= 0) p = "https".equalsIgnoreCase(u.getScheme()) ? 443 : DEFAULT_PORT;
+            return new String[]{h, String.valueOf(p)};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String[] parseEndpoint(String text) {
+        String s = (text == null ? "" : text).trim()
+                .replace("：", ":")
+                .replace("https://", "").replace("http://", "")
+                .replace("/", "");
+        if (s.length() == 0) return null;
+        int i = s.lastIndexOf(':');
+        if (i <= 0) return new String[]{s, String.valueOf(DEFAULT_PORT)};
+        String h = s.substring(0, i).trim();
+        String p = s.substring(i + 1).trim();
+        if (h.length() == 0) return null;
+        return new String[]{h, String.valueOf(parseInt(p, DEFAULT_PORT))};
+    }
+
+    // ---------------- 启动与探测 ----------------
+
+    private void boot() {
+        final String uLan = urlOf(LAN);
+        final String uWan = urlOf(WAN);
+
+        if (uLan == null && uWan == null) {
             showSetup(false);
             return;
         }
-        java.util.Map<String, String> hdr = new java.util.HashMap<String, String>();
+        if (uLan != null && uWan != null && uLan.equals(uWan)) {
+            loadUrl(uLan);
+            return;
+        }
+
+        probed = false;
+        new Thread(new Runnable() {
+            public void run() {
+                final boolean a = uLan != null && probe(uLan, PROBE_LAN_MS);
+                okLan = a;
+                boolean b = false;
+                if (!a && uWan != null) b = probe(uWan, PROBE_WAN_MS);
+                okWan = b;
+                probed = true;
+                final String pick = a ? uLan : (b ? uWan : null);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (pick != null) {
+                            loadUrl(pick);
+                        } else {
+                            showSetup(true);
+                        }
+                    }
+                });
+            }
+        }, "yj-probe").start();
+    }
+
+    /** 只连端口，连上就断。握手成功即视为通。 */
+    private static boolean probe(String url, int timeoutMs) {
+        String[] hp = splitUrl(url);
+        if (hp == null) return false;
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(hp[0], parseInt(hp[1], DEFAULT_PORT)), timeoutMs);
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { s.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void loadUrl(String url) {
+        if (url == null) {
+            showSetup(true);
+            return;
+        }
+        Map<String, String> hdr = new HashMap<String, String>();
         hdr.put(APP_HDR, APP_KEY);
-        web.loadUrl(url(), hdr);
+        web.loadUrl(url, hdr);
+    }
+
+    // ---------------- 设置页 ----------------
+
+    private String statusText() {
+        if (!probed) return "点「连接」会先探局域网，1.2 秒不通再走外网。";
+        String a = okLan ? "通" : "连不上";
+        String b = okWan ? "通" : "连不上";
+        if (okLan || okWan) return "上次探测 · 局域网 " + a + " · 外网 " + b;
+        return "上次探测 · 局域网 " + a + " · 外网 " + b
+                + "\n两条都不通：电脑上的远镜启用了没？手机和电脑在同一 WiFi 吗？";
     }
 
     private void showSetup(boolean cancelable) {
@@ -149,49 +350,51 @@ public class YuanJingActivity extends Activity {
         box.setPadding(p, p, p, p);
 
         TextView tip = new TextView(this);
-        tip.setText("在电脑上打开燧镜 → 模组页 → 远镜 → 启用，再用这里扫那张码。\n"
-                + "扫码会自动填好；手填就填电脑的 IP 和端口。");
+        tip.setText("电脑上打开燧镜 → 模组页 → 远镜 → 启用，再用这里扫那张码。\n"
+                + "扫码会自动填到对应那一行；手填就填「地址:端口」。\n"
+                + "两条都填上，出门时会自动用外网那条。");
         tip.setTextSize(13);
         box.addView(tip);
 
-        final EditText urlIn = new EditText(this);
-        urlIn.setHint("整条链接（扫码后自动填，可留空）");
-        urlIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        String u = sp.getString(KEY_URL, "");
-        if (u.length() > 0) urlIn.setText(u);
-        box.addView(urlIn);
+        TextView st = new TextView(this);
+        st.setText(statusText());
+        st.setTextSize(12);
+        st.setPadding(0, dp(8), 0, dp(8));
+        box.addView(st);
 
-        final EditText hostIn = new EditText(this);
-        hostIn.setHint("192.168.5.11");
-        hostIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        String h = sp.getString(KEY_HOST, "");
-        if (h.length() > 0) hostIn.setText(h);
-        box.addView(hostIn);
+        TextView lanTip = new TextView(this);
+        lanTip.setText("在家 · 局域网");
+        lanTip.setTextSize(12);
+        box.addView(lanTip);
+        final EditText lanIn = new EditText(this);
+        lanIn.setHint("192.168.5.11:8088");
+        lanIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        lanIn.setText(endpoint(LAN));
+        box.addView(lanIn);
 
-        final EditText portIn = new EditText(this);
-        portIn.setHint("8089");
-        portIn.setInputType(InputType.TYPE_CLASS_NUMBER);
-        portIn.setText(String.valueOf(sp.getInt(KEY_PORT, DEFAULT_PORT)));
-        box.addView(portIn);
+        TextView wanTip = new TextView(this);
+        wanTip.setText("在外 · 外网（可留空）");
+        wanTip.setTextSize(12);
+        wanTip.setPadding(0, dp(8), 0, 0);
+        box.addView(wanTip);
+        final EditText wanIn = new EditText(this);
+        wanIn.setHint("10.62.66.190:8088");
+        wanIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        wanIn.setText(endpoint(WAN));
+        box.addView(wanIn);
 
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("连接哪台电脑（远镜）")
                 .setView(box)
                 .setPositiveButton("连接", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
-                        String full = urlIn.getText().toString().trim();
-                        String host = hostIn.getText().toString().trim()
-                                .replace("https://", "").replace("http://", "").replace("/", "");
-                        String port = portIn.getText().toString().trim();
-                        int pn = DEFAULT_PORT;
-                        try { if (port.length() > 0) pn = Integer.parseInt(port); } catch (Exception e) {}
-                        if (full.length() > 0) {
-                            sp.edit().putString(KEY_URL, full).apply();
-                        } else {
-                            if (host.length() == 0) return;
-                            sp.edit().putString(KEY_URL, "").putString(KEY_HOST, host).putInt(KEY_PORT, pn).apply();
+                        saveSlot(LAN, lanIn.getText().toString());
+                        saveSlot(WAN, wanIn.getText().toString());
+                        if (urlOf(LAN) == null && urlOf(WAN) == null) {
+                            if (!cancelable) finish();
+                            return;
                         }
-                        load();
+                        boot();
                     }
                 })
                 .setNegativeButton(cancelable ? "取消" : "退出", new DialogInterface.OnClickListener() {
@@ -200,8 +403,8 @@ public class YuanJingActivity extends Activity {
                     }
                 });
         if (cancelable) {
-            b.setNeutralButton("重新加载", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { load(); }
+            b.setNeutralButton("重新探测", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { boot(); }
             });
         }
         b.show();
