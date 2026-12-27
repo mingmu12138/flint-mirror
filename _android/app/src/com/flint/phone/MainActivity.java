@@ -17,6 +17,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -98,6 +100,12 @@ public class MainActivity extends Activity {
     private String foundIp;
     private int foundPort = 8848;
 
+    // 同一个电脑两个地址：在家走局域网（快），在外面走 Tailscale / 公网。token 是同一个。
+    private String curBase;       // 网页现在用的是哪条地址
+    private String curToken;
+    private String fallbackFrom;  // 已经从哪条退过一次，防止两条地址来回跳
+    private boolean switching;    // 正在自动换地址，别再叠一层
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -117,6 +125,13 @@ public class MainActivity extends Activity {
         } else {
             showConnect();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 每次回到前台看一眼：连上 WiFi 就换回局域网地址，出门就换到外网地址
+        if (!switching) maybeSwitchAddr();
     }
 
     // ------------------------------------------------------------------ 工具
@@ -950,16 +965,110 @@ public class MainActivity extends Activity {
     }
 
     private void save(String base, String token) {
-        sp.edit().putString("base", base).putString("token", token).apply();
+        SharedPreferences.Editor e = sp.edit()
+                .putString("base", base).putString("token", token);
+        if (isLanAddr(base)) e.putString("base_lan", base);
+        else e.putString("base_wan", base);
+        e.apply();
     }
 
     /** 把这台电脑的名字和身份一起记下：以后它换了 IP，也能自己认回来。 */
     private void save(String base, String token, String name, String devid) {
         SharedPreferences.Editor e = sp.edit()
                 .putString("base", base).putString("token", token);
+        if (isLanAddr(base)) e.putString("base_lan", base);
+        else e.putString("base_wan", base);
         if (name != null && !name.isEmpty()) e.putString("name", name);
         if (devid != null && !devid.isEmpty()) e.putString("devid", devid);
         e.apply();
+    }
+
+    // ------------------------------------------------------------ 双地址自动切换
+    /**
+     * 这个地址算「在家」还是「在外面」：
+     * 192.168.x / 10.x / 172.16-31.x 是局域网；100.64-127.x 是 Tailscale 的 CGNAT 段；
+     * 其余（公网 IP、域名）都当外网。
+     */
+    private boolean isLanAddr(String base) {
+        try {
+            String h = Uri.parse(base).getHost();
+            if (h == null || h.isEmpty()) return false;
+            if (h.startsWith("192.168.") || h.startsWith("10.")) return true;
+            if (h.startsWith("172.")) {
+                String[] p = h.split("\\.");
+                if (p.length > 1) {
+                    int n = Integer.parseInt(p[1]);
+                    return n >= 16 && n <= 31;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private boolean onWifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected()
+                    && ni.getType() == ConnectivityManager.TYPE_WIFI;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** 另一条地址；没有就返回 null。 */
+    private String otherAddr(String base) {
+        if (base == null || base.isEmpty()) return null;
+        String lan = sp.getString("base_lan", "");
+        String wan = sp.getString("base_wan", "");
+        if (isLanAddr(base)) return wan.isEmpty() || wan.equals(base) ? null : wan;
+        return lan.isEmpty() || lan.equals(base) ? null : lan;
+    }
+
+    /**
+     * 回到家（连上 WiFi）就把外网地址换回局域网地址；出了门（走流量）就换回外网地址。
+     * 只在「当前用的那条」和「该用的那条」不一致时才动，避免来回跳。
+     */
+    private void maybeSwitchAddr() {
+        if (switching) return;
+        final String base = curBase;
+        final String tk = curToken;
+        if (base == null || base.isEmpty() || tk == null || tk.isEmpty()) return;
+        final String lan = sp.getString("base_lan", "");
+        final String wan = sp.getString("base_wan", "");
+        final boolean wifi = onWifi();
+        final String to;
+        if (wifi && base.equals(wan) && !lan.isEmpty()) to = lan;
+        else if (!wifi && base.equals(lan) && !wan.isEmpty()) to = wan;
+        else return;
+        switching = true;
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                try {
+                    ok = sameBox(to, sp.getString("devid", ""), sp.getString("name", ""))
+                            && tokenOk(to, tk);
+                } catch (Throwable ignored) {
+                }
+                if (!ok) {
+                    switching = false;      // 那条路现在也不通，下次再说
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        switching = false;
+                        if (web == null) return;
+                        curBase = to;
+                        fallbackFrom = null;
+                        sp.edit().putString("base", to).apply();
+                        web.loadUrl(to + "/?t=" + tk);
+                        toast(isLanAddr(to) ? "已切回局域网地址" : "已切到外网地址");
+                    }
+                });
+            }
+        }).start();
     }
 
     /**
@@ -968,23 +1077,41 @@ public class MainActivity extends Activity {
      */
     private void autoConnect(final String base, final String token) {
         showConnect();
-        say("正在连上次那台电脑…");
         final String wantName = sp.getString("name", "");
         final String wantId = sp.getString("devid", "");
+        final String lan = sp.getString("base_lan", "");
+        final String wan = sp.getString("base_wan", "");
+        final boolean wifi = onWifi();
+        say(wifi ? "正在连家里的电脑…" : "正在连电脑…");
         final String bc = broadcastAddr();
         final String prefix = netPrefix();
         new Thread(new Runnable() {
             public void run() {
-                if (sameBox(base, wantId, wantName)) {
-                    if (!tokenOk(base, token)) {
+                // 在家先试局域网地址（快），出门直接走外网地址；另一条放后面兜底
+                List<String> order = new ArrayList<String>();
+                if (wifi && !lan.isEmpty()) order.add(lan);
+                if (!wan.isEmpty()) order.add(wan);
+                if (!base.isEmpty()) order.add(base);
+                if (!lan.isEmpty()) order.add(lan);
+                List<String> seen = new ArrayList<String>();
+                for (String cand : order) {
+                    if (cand == null || cand.isEmpty() || seen.contains(cand)) continue;
+                    seen.add(cand);
+                    if (!sameBox(cand, wantId, wantName)) continue;
+                    if (!tokenOk(cand, token)) {
                         uiSay("这台电脑的口令换了（重装过，或者换了台机器），回电脑上重新扫一下码");
                         return;
                     }
+                    final String use = cand;
+                    sp.edit().putString("base", use).apply();
+                    uiSay("连上了" + (isLanAddr(use) ? "（局域网）" : "（外网）") + "，正在打开…");
                     runOnUiThread(new Runnable() {
                         public void run() {
-                            openWeb(base, token);
+                            if (status != null) status.setText("已连接：" + use);
+                            openWeb(use, token);
                         }
                     });
+                    rememberHost(use, token);
                     return;
                 }
                 uiSay("上次的地址不通了，自动找一下…");
@@ -1067,6 +1194,9 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ WebView
     private void openWeb(final String base, final String token) {
+        curBase = base;
+        curToken = token;
+        fallbackFrom = null;
         web = new WebView(this);
         WebSettings st = web.getSettings();
         st.setJavaScriptEnabled(true);
@@ -1102,6 +1232,16 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 if (main != null && !main.equals(failingUrl) && !main.equals(failingUrl + "/")) return;
+                // 这条地址不通就先换另一条（在家用局域网、在外用外网），换过一次还不行再退回连接页
+                final String alt = otherAddr(curBase);
+                if (alt != null && !alt.equals(fallbackFrom)) {
+                    fallbackFrom = curBase;
+                    toast(isLanAddr(alt) ? "换局域网地址试试…" : "换外网地址试试…");
+                    curBase = alt;
+                    sp.edit().putString("base", alt).apply();
+                    v.loadUrl(alt + "/?t=" + curToken);
+                    return;
+                }
                 toast("连不上电脑，回到连接页重新连一下");
                 v.postDelayed(new Runnable() {
                     public void run() {
@@ -1405,7 +1545,7 @@ public class MainActivity extends Activity {
         return super.onKeyDown(keyCode, e);
     }
 
-    /** 断线 / 主动换电脑时统一走这里：收掉网页、忘掉旧地址、回连接页。 */
+    /** 断线时走这里：收掉网页、回到连接页。配对信息留着——下次打开还会自己试两条地址。 */
     private void backToConnect() {
         try {
             if (web != null) {
@@ -1415,9 +1555,11 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         try {
-            sp.edit().remove("base").remove("token").apply();
+            sp.edit().remove("base").apply();   // 只忘「这次用的那条」，token 和两条地址都留着
         } catch (Exception ignored) {
         }
+        curBase = null;
+        fallbackFrom = null;
         showConnect();
     }
 
