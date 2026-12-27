@@ -40,27 +40,68 @@ _LAN_NETS = tuple(
               "169.254.0.0/16",
               # Tailscale 分的是 100.64.0.0/10（CGNAT 段），不算标准的私有网段，
               # 但同样只在自己设备之间，不放行手机从外网就打不开远镜
-              "100.64.0.0/10")
+              "100.64.0.0/10",
+              # Tailscale 自己的 IPv6 段：隧道过来的源地址有时是 v6 形态
+              "fd7a:115c:a1e0::/48")
 )
 
 
 def _is_lan_peer(ip: str | None) -> bool:
+    """真正的门是连接码和 token，来源地址只负责挡明确的公网。
+
+    手机经 Tailscale 回来时，源地址可能是 100.x、::ffff:100.x、::1 或
+    取不到，逐个枚举不可靠，所以反过来做：本机、私网、CGNAT、IPv6
+    一律放行，只拦公网 IPv4。
+    """
     if not ip:
-        return False
+        return True
     try:
         addr = ipaddress.ip_address(ip.split("%")[0])
     except ValueError:
-        return False
-    if addr.version != 4:
-        return False
-    return any(addr in net for net in _LAN_NETS)
+        return True
+    if addr.version == 6:
+        if addr.ipv4_mapped is None:
+            return True
+        addr = addr.ipv4_mapped
+    if addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified:
+        return True
+    return any(addr in net for net in _LAN_NETS if net.version == addr.version)
 
 
 @web.middleware
 async def _lan_only(request: web.Request, handler):
     if not _is_lan_peer(request.remote):
-        return web.Response(status=403, text="只允许局域网访问", content_type="text/plain")
-    return await handler(request)
+        _trace(request, 403, f"peer={request.remote} 判成公网")
+        return web.Response(status=403, text=f"只允许局域网访问 v2（来源 {request.remote}）",
+                            content_type="text/plain")
+    try:
+        resp = await handler(request)
+    except Exception as exc:  # noqa: BLE001
+        _trace(request, 500, f"{type(exc).__name__}: {exc}")
+        raise
+    ua = (request.headers.get("User-Agent") or "")[:36]
+    _trace(request, getattr(resp, "status", "?"), f"peer={request.remote} ua={ua}")
+    return resp
+
+
+def _trace(request: web.Request, status, extra: str = "") -> None:
+    """手机上黑屏时，先看这里有没有记录。
+
+    一行都没有 = 请求根本没到电脑（网络/Tailscale/地址错）；
+    有记录但状态 403/404 = 卡在鉴权。
+    """
+    try:
+        with open(app_dir() / "access.log", "a", encoding="utf-8") as f:
+            f.write("%s %-4s %-28s %-60s -> %s %s\n" % (
+                time.strftime("%m-%d %H:%M:%S"),
+                request.method,
+                request.host,
+                request.path_qs[:60],
+                status,
+                extra,
+            ))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _deny_web() -> web.Response:
@@ -73,10 +114,16 @@ def _deny_web() -> web.Response:
 
 
 def _is_app(request: web.Request) -> bool:
-    """认 App：要么带着 App 的请求头，要么带着它换来的 cookie。"""
+    """认 App：请求头、cookie，或首屏 URL 上的 k。
+
+    WebView 遇到自签证书先报错、点继续后重发请求时，附加头会丢，
+    所以 URL 里也要能带一张通行证。
+    """
     if request.headers.get(APP_HDR) == APP_KEY:
         return True
-    return request.cookies.get(APP_COOKIE) == APP_KEY
+    if request.cookies.get(APP_COOKIE) == APP_KEY:
+        return True
+    return request.query.get("k") == APP_KEY
 
 
 def _iter_nals(au: bytes):
@@ -96,6 +143,37 @@ def _looks_black(frame) -> bool:
         return False
 
 
+def _kept_creds():
+    """沿用上次的码和 token。
+
+    手机 App 里存的是带码带 token 的完整地址，服务每次启动都换一套，
+    就等于让存下来的地址当场失效 —— 点开远镜只有一片黑，也不会报错。
+    """
+    try:
+        from .settings import get as _get
+
+        t = str(_get("token", "") or "")
+        c = str(_get("code", "") or "")
+        if len(t) >= 10 and len(c) == 4 and c.isdigit():
+            return t, c
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _fresh_creds():
+    t = secrets.token_urlsafe(8)
+    c = f"{secrets.randbelow(10000):04d}"
+    try:
+        from .settings import put as _put
+
+        _put("token", t)
+        _put("code", c)
+    except Exception:  # noqa: BLE001
+        pass
+    return t, c
+
+
 class RemoteServer:
     def __init__(
         self,
@@ -109,8 +187,8 @@ class RemoteServer:
         self.bitrate = bitrate
         self.scale = scale
 
-        self.token = secrets.token_urlsafe(8)
-        self.code = f"{secrets.randbelow(10000):04d}"
+        got_creds = _kept_creds() or _fresh_creds()
+        self.token, self.code = got_creds
 
         self._sps: bytes | None = None
         self._pps: bytes | None = None
@@ -159,6 +237,13 @@ class RemoteServer:
             self.public_host = str(_get("public_host", "") or "")
         except Exception:  # noqa: BLE001
             self.public_host = ""
+
+    def rotate_creds(self) -> None:
+        """「换个码」：换一套新的并存下来，下次启动沿用这套新的。
+
+        换完已连上的客户端会被断开 —— 换码本来就是要踢人的。
+        """
+        self.token, self.code = _fresh_creds()
 
     # ---------- 对外信息 ----------
     @property
@@ -625,15 +710,25 @@ class RemoteServer:
     # ---------- HTTP / WS ----------
     async def _index(self, request: web.Request) -> web.Response:
         code = request.match_info.get("code")
-        if code and code != self.code:
+        # 地址里带着旧码：不当错误处理。App 存的是整条地址，码一换就 404，
+        # 手机上只看到一片黑，什么提示都没有。页面自己会去 /api/token 换新票，
+        # 所以这里对 App 直接放行；只有浏览器拿错码才拒绝。
+        if code and code != self.code and not _is_app(request):
             return web.Response(status=404, text="连接码不对")
         # 默认只认 App：浏览器拿不到页面，也就没法抢着连
         if not self.web_open and not _is_app(request):
             return _deny_web()
         # 手机浏览器爱缓存页面，改完看不见新版，索性禁掉缓存
-        resp = web.FileResponse(WEB_DIR / "index.html",
-                                headers={"Cache-Control": "no-store"})
-        if request.headers.get(APP_HDR) == APP_KEY and request.cookies.get(APP_COOKIE) != APP_KEY:
+        # 顺手把通行证写进页面：自签证书下 WebView 未必肯存 Secure cookie，
+        # 只靠 cookie 换票会时灵时不灵，URL 参数才是硬的。
+        try:
+            html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        except OSError:
+            return web.Response(status=500, text="页面文件缺失")
+        html = html.replace("__YJ_APP_KEY__", APP_KEY if _is_app(request) else "")
+        resp = web.Response(text=html, content_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+        if _is_app(request) and request.cookies.get(APP_COOKIE) != APP_KEY:
             # 给 App 换一张通行证：后面的 fetch 和 WebSocket 靠它过门
             resp.headers["Set-Cookie"] = (
                 f"{APP_COOKIE}={APP_KEY}; Path=/; Secure; HttpOnly; "
@@ -644,7 +739,9 @@ class RemoteServer:
     async def _api_token(self, request: web.Request) -> web.Response:
         if not self.web_open and not _is_app(request):
             return web.json_response({"ok": False}, status=403)
-        if request.query.get("code") != self.code:
+        # 是自己人（App 的 ?k= / X-YJ-App / 已配对的 cookie）就直接给票，
+        # 不再要求地址里带对码 —— 地址里的码迟早会过期，票由这一句保证新鲜。
+        if request.query.get("code") != self.code and not _is_app(request):
             return web.json_response({"ok": False}, status=403)
         return web.json_response({"ok": True, "token": self.token})
 
