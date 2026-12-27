@@ -18,12 +18,17 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -105,6 +110,9 @@ public class MainActivity extends Activity {
     private String curToken;
     private String fallbackFrom;  // 已经从哪条退过一次，防止两条地址来回跳
     private boolean switching;    // 正在自动换地址，别再叠一层
+    private ConnectivityManager.NetworkCallback netCb;   // 系统网络变化回调
+    private boolean retrying;     // 掉线后已经在自动重连，别再叠一层
+    private long lastAuto;        // 最近一次自动连接的时间，挡住网络回调的重复触发
 
     @Override
     protected void onCreate(Bundle b) {
@@ -125,6 +133,28 @@ public class MainActivity extends Activity {
         } else {
             showConnect();
         }
+        startNetWatch();
+        handleDeepLink(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent it) {
+        super.onNewIntent(it);
+        setIntent(it);
+        handleDeepLink(it);
+    }
+
+    /** flint://yj?u=<整条链接>：从聊天里点一下直接进远镜，不用再扫码。 */
+    private void handleDeepLink(Intent it) {
+        if (it == null || it.getData() == null) return;
+        Uri d = it.getData();
+        if (!"flint".equals(d.getScheme())) return;
+        String u = d.getQueryParameter("u");
+        if (u == null) u = d.getQueryParameter("url");
+        if (u == null) return;
+        u = u.trim();
+        if (!u.startsWith("https://") && !u.startsWith("http://")) return;
+        startYuanJing(u);
     }
 
     @Override
@@ -132,6 +162,76 @@ public class MainActivity extends Activity {
         super.onResume();
         // 每次回到前台看一眼：连上 WiFi 就换回局域网地址，出门就换到外网地址
         if (!switching) maybeSwitchAddr();
+    }
+
+    /**
+     * 盯着系统网络变化。只靠 onResume 不够：人就停在页面上，WiFi 断了自动切流量，
+     * 这一步不会触发 onResume，页面继续往局域网地址上撞，撞失败就退回连接页、
+     * 又要手填地址和配对码。注册回调后，网络一变就自己重新选路。
+     */
+    private void startNetWatch() {
+        if (netCb != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            netCb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network n) {
+                    scheduleSwitch();
+                }
+
+                @Override
+                public void onLost(Network n) {
+                    scheduleSwitch();
+                }
+            };
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            cm.registerNetworkCallback(req, netCb);
+        } catch (Throwable ignored) {
+            netCb = null;
+        }
+    }
+
+    private void stopNetWatch() {
+        if (netCb == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(netCb);
+        } catch (Throwable ignored) {
+        }
+        netCb = null;
+    }
+
+    /**
+     * 网络刚变的那一下地址还没就绪，等 800ms 再判。
+     * onAvailable / onLost 可能连着来两次，靠 switching / retrying / lastAuto 挡住重复动作。
+     */
+    private void scheduleSwitch() {
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            public void run() {
+                if (switching || retrying) return;
+                if (web != null) {
+                    maybeSwitchAddr();
+                    return;
+                }
+                // 还停在连接页：网络回来了就自己再连一次，别等人手点
+                String tk = sp.getString("token", "");
+                if (tk == null || tk.isEmpty()) return;
+                if (System.currentTimeMillis() - lastAuto < 6000) return;
+                lastAuto = System.currentTimeMillis();
+                retrying = true;
+                autoConnect(sp.getString("base_lan", ""), tk);
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    public void run() {
+                        retrying = false;
+                    }
+                }, 8000);
+            }
+        }, 800);
     }
 
     // ------------------------------------------------------------------ 工具
@@ -225,15 +325,105 @@ public class MainActivity extends Activity {
     }
 
     /** 上次连的那台：整条带 token 的链接优先，没有就拿 IP + 端口拼。 */
+    /** 主页面存一份，「远镜」独立页各存 lan/wan 两份，谁存过都算数。 */
     private String yjUrl() {
         SharedPreferences p = yjPref();
+        boolean wifi = onWifi();
+        // 先挑跟当前网络同一侧的那条：在家走局域网（几毫秒），在外才走隧道（几百毫秒）。
+        // 顺序反过来会很难受 —— 在家也拿隧道地址连，隧道不一定直连，
+        // 一旦绕到国外中继，画面就成了几百毫秒的幻灯片。
+        String u = slotUrl(wifi ? "lan" : "wan");
+        if (!u.isEmpty()) return u;
+        u = slotUrl(wifi ? "wan" : "lan");
+        if (!u.isEmpty()) return u;
+
+        // 两个槽都还没有（第一次用）：退回上次存过的那条
         String full = p.getString("url", "");
-        if (!full.isEmpty()) return full;
+        if (!full.isEmpty() && usableNow(hostOfUrl(full), wifi)) return full;
         String host = p.getString("host", "");
+        if (!host.isEmpty() && usableNow(host, wifi)) {
+            int port = p.getInt("port", YJ_PORT);
+            if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
+            return "https://" + host + ":" + port + "/";
+        }
+        return "";
+    }
+
+    /** 读一个槽里的整条地址，没有就返回空串。 */
+    private String slotUrl(String slot) {
+        SharedPreferences p = yjPref();
+        String full = p.getString("url_" + slot, "");
+        if (!full.isEmpty()) return full;
+        String host = p.getString("host_" + slot, "");
         if (host.isEmpty()) return "";
-        int port = p.getInt("port", YJ_PORT);
+        int port = p.getInt("port_" + slot, YJ_PORT);
         if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
         return "https://" + host + ":" + port + "/";
+    }
+
+    /** 这条地址现在能不能用：局域网地址只在家里的 WiFi 下有意义，外网地址任何时候都能用。 */
+    private static boolean usableNow(String host, boolean wifi) {
+        if (host == null || host.length() == 0) return false;
+        return !looksLocal(host) || wifi;
+    }
+
+    /** 从 https://1.2.3.4:8080/x 里把 1.2.3.4 抠出来。 */
+    private static String hostOfUrl(String url) {
+        if (url == null) return "";
+        String h = url.replaceFirst("^[a-zA-Z]+://", "");
+        int slash = h.indexOf('/');
+        if (slash >= 0) h = h.substring(0, slash);
+        if (h.startsWith("[")) {
+            int rb = h.indexOf(']');
+            return rb > 0 ? h.substring(1, rb) : h;
+        }
+        int colon = h.indexOf(':');
+        if (colon > 0) h = h.substring(0, colon);
+        return h;
+    }
+
+    /** 跟当前这条相反的那个槽：当前是局域网就取外网，反之取局域网。 */
+    private String otherYjUrl(String cur) {
+        String slot = looksLocal(hostOfUrl(cur)) ? "wan" : "lan";
+        SharedPreferences p = yjPref();
+        String full = p.getString("url_" + slot, "");
+        if (!full.isEmpty()) return full;
+        String host = p.getString("host_" + slot, "");
+        if (host.isEmpty()) return "";
+        int port = p.getInt("port_" + slot, YJ_PORT);
+        if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
+        return "https://" + host + ":" + port + "/";
+    }
+
+    /** 先摸一下这扇门开没开：只做 TCP 连接，1.2 秒足够判断。 */
+    private static boolean probeYj(String url) {
+        String h = hostOfUrl(url);
+        if (h.isEmpty()) return false;
+        int port = YJ_PORT;
+        String noScheme = url.replaceFirst("^[a-zA-Z]+://", "");
+        int slash = noScheme.indexOf('/');
+        if (slash >= 0) noScheme = noScheme.substring(0, slash);
+        if (!noScheme.startsWith("[")) {
+            int c = noScheme.lastIndexOf(':');
+            if (c > 0) {
+                try {
+                    port = Integer.parseInt(noScheme.substring(c + 1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        java.net.Socket s = new java.net.Socket();
+        try {
+            s.connect(new java.net.InetSocketAddress(h, port), 1200);
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /** 建远镜那层：黑底 WebView + 左上角一个「✕ 遥控」小按钮，画面本身占满整屏。 */
@@ -356,13 +546,56 @@ public class MainActivity extends Activity {
     /** 打开远镜：有链接就直接投，没连过就先问一次地址。 */
     private void startYuanJing(String url) {
         if (url != null && url.trim().length() > 0) {
-            yjPref().edit().putString("url", url.trim()).putString("host", "").apply();
+            String u = url.trim();
+            yjPref().edit().putString("url", u).putString("host", "").apply();
+            saveYjSlot(u);          // 「远镜」独立页也认这份地址
         }
         if (yjUrl().isEmpty()) {
             yjSetup(false);
             return;
         }
         loadYuanJing();
+    }
+
+    /** 把整条链接按地址形态写进 lan/wan 槽，和「远镜」独立页共用一份。 */
+    private void saveYjSlot(String url) {
+        String h = url.replaceFirst("^[a-zA-Z]+://", "");
+        int slash = h.indexOf('/');
+        if (slash >= 0) h = h.substring(0, slash);
+        int colon = h.lastIndexOf(':');
+        int port = YJ_PORT;
+        if (colon > 0 && h.indexOf(']') < 0) {
+            try {
+                port = Integer.parseInt(h.substring(colon + 1));
+            } catch (Exception ignored) {
+            }
+            h = h.substring(0, colon);
+        }
+        if (h.isEmpty()) return;
+        String slot = looksLocal(h) ? "lan" : "wan";
+        yjPref().edit()
+                .putString("url_" + slot, url)
+                .putString("host_" + slot, h)
+                .putInt("port_" + slot, port)
+                .apply();
+    }
+
+    private static boolean looksLocal(String host) {
+        if (host == null) return true;
+        if (host.startsWith("192.168.") || host.startsWith("169.254.")
+                || host.startsWith("127.") || host.equals("localhost")) return true;
+        if (host.startsWith("10.")) return true;
+        if (host.startsWith("172.")) {
+            int dot = host.indexOf('.', 4);
+            if (dot > 0) {
+                try {
+                    int b = Integer.parseInt(host.substring(4, dot));
+                    if (b >= 16 && b <= 31) return true;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     private void loadYuanJing() {
@@ -376,14 +609,34 @@ public class MainActivity extends Activity {
         yjWrap.bringToFront();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         yjFullscreen(true);
-        String u = yjUrl();
-        if (wasOpen && u.equals(yjLoaded)) {
+        final String u0 = yjUrl();
+        if (wasOpen && u0.equals(yjLoaded)) {
             // 已经开着同一个地址：只把它提到前面。重载页面会拆掉旧连接再建新连接，
             // 电脑那边一时分不清是走了还是又来了，就多出一条串流、第二次进来黑屏。
             return;
         }
-        yjLoaded = u;
-        yj.loadUrl(u, hdr);
+        yjLoaded = u0;
+        final java.util.Map<String, String> fhdr = new java.util.HashMap<String, String>(hdr);
+        // 两个口子自动切换：这条不通就试另一条（家里那条 / 外面那条），
+        // 别让人对着黑屏猜到底是哪边的问题。
+        new Thread(new Runnable() {
+            public void run() {
+                String target = u0;
+                if (!probeYj(u0)) {
+                    String alt = otherYjUrl(u0);
+                    if (!alt.isEmpty() && probeYj(alt)) target = alt;
+                }
+                // 自签证书点继续后 WebView 会重发请求，附加头会丢；URL 上也带一张通行证
+                final String t = target.indexOf("k=") < 0
+                        ? target + (target.indexOf("?") >= 0 ? "&" : "?") + "k=" + YJ_APP_KEY
+                        : target;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        yj.loadUrl(t, fhdr);
+                    }
+                });
+            }
+        }, "yj-probe").start();
     }
 
     /** 收起那层：先把页面卸载（网页那边会顺手把按住的键全松开），再回到燧镜页面。 */
@@ -631,10 +884,14 @@ public class MainActivity extends Activity {
                         }
                         if (!full.isEmpty()) {
                             yjPref().edit().putString("url", full).putString("host", "").apply();
+                            saveYjSlot(full);
                             loadYuanJing();
                         } else if (!host.isEmpty()) {
                             yjPref().edit().putString("url", "").putString("host", host)
                                     .putInt("port", pn).apply();
+                            String hp = (host.contains(":") && !host.startsWith("["))
+                                    ? "[" + host + "]" : host;
+                            saveYjSlot("https://" + hp + ":" + pn + "/");
                             loadYuanJing();
                         }
                     }
@@ -663,8 +920,8 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView sub = mkText(
-                "手机和电脑连同一个 WiFi。电脑上打开燧镜 → 主页「连接手机」，"
-                        + "二维码和 6 位配对码都在那个窗口里。", 13, DIM, false);
+                "在家：手机和电脑连同一个 WiFi。在外面：两边都连上自己的 Tailscale。"
+                        + "电脑上打开燧镜 → 主页「连接手机」，二维码和 6 位配对码都在那个窗口里。", 13, DIM, false);
         sub.setPadding(0, dp(8), 0, dp(16));
         box.addView(sub);
 
@@ -717,6 +974,13 @@ public class MainActivity extends Activity {
 
         final EditText edUrl = mkInput("例如 192.168.5.11:8848", false, 0);
         edUrl.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        // 把上次用过的地址填进去：真要手点的时候不用重新打字
+        String lastAddr = sp.getString("base_lan", "");
+        if (lastAddr.isEmpty()) lastAddr = sp.getString("base_wan", "");
+        if (!lastAddr.isEmpty()) {
+            edUrl.setText(lastAddr.replace("http://", "").replace("https://", "")
+                    .replaceAll("/+$", ""));
+        }
         edUrl.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1076,6 +1340,7 @@ public class MainActivity extends Activity {
      * 认人优先用电脑给的 id；老版本电脑没 id 就退回比名字。
      */
     private void autoConnect(final String base, final String token) {
+        lastAuto = System.currentTimeMillis();
         showConnect();
         final String wantName = sp.getString("name", "");
         final String wantId = sp.getString("devid", "");
@@ -1089,10 +1354,10 @@ public class MainActivity extends Activity {
             public void run() {
                 // 在家先试局域网地址（快），出门直接走外网地址；另一条放后面兜底
                 List<String> order = new ArrayList<String>();
-                if (wifi && !lan.isEmpty()) order.add(lan);
-                if (!wan.isEmpty()) order.add(wan);
-                if (!base.isEmpty()) order.add(base);
-                if (!lan.isEmpty()) order.add(lan);
+                if (wifi && !lan.isEmpty()) addPorts(order, lan);
+                if (!wan.isEmpty()) addPorts(order, wan);
+                if (!base.isEmpty()) addPorts(order, base);
+                if (!lan.isEmpty()) addPorts(order, lan);
                 List<String> seen = new ArrayList<String>();
                 for (String cand : order) {
                     if (cand == null || cand.isEmpty() || seen.contains(cand)) continue;
@@ -1145,6 +1410,50 @@ public class MainActivity extends Activity {
                         + "。扫码，或者用配对码连一下就行。");
             }
         }).start();
+    }
+
+    /**
+     * 手机页端口会在 8848→8850→8852→8860→8870 之间顺延（被占就往后让），
+     * 所以这一组地址要五个端口都试一遍，不然电脑换了个口，手机就一直黑屏。
+     * 远镜那条（8088）不动，它不漂。
+     */
+    private static final int[] PHONE_PORTS = {8848, 8850, 8852, 8860, 8870};
+
+    private static void addPorts(List<String> out, String base) {
+        if (base == null || base.isEmpty()) return;
+        if (!out.contains(base)) out.add(base);
+
+        String scheme = "http://";
+        String rest = base;
+        int sep = base.indexOf("://");
+        if (sep > 0) {
+            scheme = base.substring(0, sep + 3);
+            rest = base.substring(sep + 3);
+        }
+        String host = rest;
+        int slash = host.indexOf('/');
+        if (slash >= 0) host = host.substring(0, slash);
+        int port = -1;
+        int colon = host.lastIndexOf(':');
+        if (colon > 0 && host.indexOf(']') < 0) {
+            try {
+                port = Integer.parseInt(host.substring(colon + 1));
+            } catch (NumberFormatException ignored) {
+            }
+            host = host.substring(0, colon);
+        }
+        if (host.isEmpty()) return;
+
+        boolean phonePage = port < 0;
+        for (int p : PHONE_PORTS) {
+            if (p == port) phonePage = true;
+        }
+        if (!phonePage) return;
+
+        for (int p : PHONE_PORTS) {
+            String cand = scheme + host + ":" + p;
+            if (!out.contains(cand)) out.add(cand);
+        }
     }
 
     /**
@@ -1545,7 +1854,10 @@ public class MainActivity extends Activity {
         return super.onKeyDown(keyCode, e);
     }
 
-    /** 断线时走这里：收掉网页、回到连接页。配对信息留着——下次打开还会自己试两条地址。 */
+    /**
+     * 断线时走这里：收掉网页、回到连接页。
+     * 配对信息留着，两条地址也留着 —— 有凭证就自己接着重连，不让人手填地址和配对码。
+     */
     private void backToConnect() {
         try {
             if (web != null) {
@@ -1554,13 +1866,21 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
-        try {
-            sp.edit().remove("base").apply();   // 只忘「这次用的那条」，token 和两条地址都留着
-        } catch (Exception ignored) {
-        }
         curBase = null;
         fallbackFrom = null;
         showConnect();
+        final String tk = sp.getString("token", "");
+        if (tk == null || tk.isEmpty() || retrying) return;
+        retrying = true;
+        say("掉线了，换条路再试…");
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            public void run() {
+                retrying = false;
+                String last = sp.getString("base_lan", "");
+                if (last.isEmpty()) last = "";
+                autoConnect(last, tk);
+            }
+        }, 1200);
     }
 
     private void askExit() {
@@ -1589,6 +1909,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         yjGyroStop();
+        stopNetWatch();
         if (yj != null) {
             try {
                 yj.loadUrl("about:blank");
