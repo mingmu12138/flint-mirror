@@ -606,6 +606,10 @@
     localStorage.setItem("yj_exit_tip", "1");
   };
 
+  // 服务端出页面时把通行证填进这个占位符（浏览器直接访问则是空串）。
+  // 自签证书下 WebView 未必肯存 Secure cookie，换票靠它才稳。
+  const YJ_K = "__YJ_APP_KEY__";
+
   const params = new URLSearchParams(location.search);
   let token = params.get("t") || "";
   if (!token) {
@@ -981,10 +985,37 @@
   let retryTimer = null;
   function reconnect(delay = 800) {
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, delay);
+    // 每次重连都重新要一张票：电脑那边可能重启过，旧票已经作废了，
+    // 拿着旧票一直重连就是无限 403，屏幕只剩黑底加一句「正在重试」。
+    retryTimer = setTimeout(() => { bootTried = false; connect(); }, delay);
   }
 
+  // 地址里的票可能是旧的（电脑重启过、换过码）。先把票换新的再连，
+  // 换不到就退回「输 4 位码」，或者用地址里那张试一次。
+  async function refreshToken() {
+    try {
+      const q = YJ_K ? ("?k=" + encodeURIComponent(YJ_K)) : "";
+      const r = await fetch("/api/token" + q, { credentials: "same-origin" });
+      if (!r.ok) return false;
+      const j = await r.json();
+      if (!j || !j.token) return false;
+      token = j.token;
+      sessionStorage.setItem("yj_token", token);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let bootTried = false;
   function connect() {
+    if (!bootTried) {
+      bootTried = true;
+      refreshToken().then((ok) => {
+        if (ok || token) { connect(); } else { askCode(); }
+      });
+      return;
+    }
     if (!token) { askCode(); return; }
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws?t=${encodeURIComponent(token)}`);
@@ -1051,7 +1082,7 @@
         sessionStorage.setItem("yj_token", token);
         codebox.style.display = "none";
         connect();
-      } catch (e) { showMsg("连不上电脑，检查是否同一个 WiFi", true); }
+      } catch (e) { showMsg("连不上电脑，检查网络和电脑那头的远镜是否开着", true); }
     };
   }
 
