@@ -17,6 +17,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.SslErrorHandler;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.http.SslError;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -53,7 +55,11 @@ public class YuanJingActivity extends Activity {
 
     private static final int DEFAULT_PORT = 8088;
     private static final int PROBE_LAN_MS = 1200;
-    private static final int PROBE_WAN_MS = 2500;
+    // 外网走的是打洞失败后的中继：单程实测 350ms～1.2s，TCP 握手加首包要几个来回。
+    // 原来给 2500ms，跟 8848 那条的 6000ms 比短了一半多，外网必挂 —— 表现就是打开远镜黑屏。
+    private static final int PROBE_WAN_MS = 6000;
+    // 中继会抖，一次不过不等于不通；再给一次，短一些（同一条链路上只要服务在，3 秒足够）
+    private static final int PROBE_WAN_RETRY_MS = 3000;
 
     // 电脑端只认带这个头的请求；和 core/config.py 的 APP_KEY 必须一致
     private static final String APP_KEY = "yj-app-d41f7c82a6";
@@ -63,6 +69,7 @@ public class YuanJingActivity extends Activity {
     private FrameLayout root;
     private SharedPreferences sp;
     private TextView gear;
+    private TextView errView;
 
     // 上次探测结果，设置页直接显示，省得用户再猜一次
     private volatile boolean okLan = false;
@@ -109,6 +116,15 @@ public class YuanJingActivity extends Activity {
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError err) {
                 handler.proceed();
             }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode,
+                                        String description, String failingUrl) {
+                if (failingUrl != null && failingUrl.startsWith("http")) {
+                    showErr("页面加载失败（" + errorCode + "）\n"
+                            + description + "\n" + failingUrl);
+                }
+            }
         });
         web.setWebChromeClient(new WebChromeClient());
         root.addView(web);
@@ -129,6 +145,14 @@ public class YuanJingActivity extends Activity {
             public void onClick(View v) { showSetup(true); }
         });
         root.addView(gear);
+
+        // 出错了得让人看见，不能只剩一块黑
+        errView = new TextView(this);
+        errView.setTextColor(Color.parseColor("#FFFF8080"));
+        errView.setTextSize(13);
+        errView.setPadding(dp(16), dp(64), dp(16), dp(16));
+        errView.setVisibility(View.GONE);
+        root.addView(errView);
 
         setContentView(root);
         hideBars();
@@ -187,6 +211,9 @@ public class YuanJingActivity extends Activity {
                 .putString("url_" + slot, url)
                 .putString("host_" + slot, hp[0])
                 .putInt("port_" + slot, parseInt(hp[1], DEFAULT_PORT))
+                // 主页面那层的「看电脑屏幕（远镜）」读的是无后缀那份，一起写，省得再填一遍
+                .putString("url", url)
+                .putString("host", "")
                 .apply();
     }
 
@@ -287,10 +314,20 @@ public class YuanJingActivity extends Activity {
         probed = false;
         new Thread(new Runnable() {
             public void run() {
-                final boolean a = uLan != null && probe(uLan, PROBE_LAN_MS);
-                okLan = a;
+                // 不在 WiFi 上就直接探外网：原来不管在哪都先花 1.2 秒撞一次局域网地址，
+                // 撞不到再走外网，白白多等一秒多。
+                final boolean wifi = isOnWifi();
+                boolean a = false;
                 boolean b = false;
-                if (!a && uWan != null) b = probe(uWan, PROBE_WAN_MS);
+                if (wifi && uLan != null) {
+                    a = probe(uLan, PROBE_LAN_MS);
+                    if (!a) a = probe(uLan, PROBE_LAN_MS);       // 局域网丢一次包也会失手
+                }
+                if (!a && uWan != null) {
+                    b = probe(uWan, PROBE_WAN_MS);
+                    if (!b) b = probe(uWan, PROBE_WAN_RETRY_MS);
+                }
+                okLan = a;
                 okWan = b;
                 probed = true;
                 final String pick = a ? uLan : (b ? uWan : null);
@@ -305,6 +342,20 @@ public class YuanJingActivity extends Activity {
                 });
             }
         }, "yj-probe").start();
+    }
+
+    /** 当前是不是连在 WiFi 上。判定不了就按"在 WiFi"处理，宁可多等也不漏掉局域网。 */
+    private boolean isOnWifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            if (ni == null || !ni.isConnected()) return false;
+            return ni.getType() == ConnectivityManager.TYPE_WIFI;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     /** 只连端口，连上就断。握手成功即视为通。 */
@@ -322,10 +373,21 @@ public class YuanJingActivity extends Activity {
         }
     }
 
+    private void showErr(String msg) {
+        if (errView == null) return;
+        errView.setText(msg);
+        errView.setVisibility(View.VISIBLE);
+    }
+
     private void loadUrl(String url) {
         if (url == null) {
             showSetup(true);
             return;
+        }
+        if (errView != null) errView.setVisibility(View.GONE);
+        // 自签证书点继续后 WebView 会重发请求，附加头会丢；URL 上也带一张通行证兜底
+        if (url.indexOf("k=") < 0) {
+            url = url + (url.indexOf("?") >= 0 ? "&" : "?") + "k=" + APP_KEY;
         }
         Map<String, String> hdr = new HashMap<String, String>();
         hdr.put(APP_HDR, APP_KEY);
@@ -335,7 +397,7 @@ public class YuanJingActivity extends Activity {
     // ---------------- 设置页 ----------------
 
     private String statusText() {
-        if (!probed) return "点「连接」会先探局域网，1.2 秒不通再走外网。";
+        if (!probed) return "点「连接」会先试局域网；不在 WiFi 上就直接走外网，外网给 6 秒。";
         String a = okLan ? "通" : "连不上";
         String b = okWan ? "通" : "连不上";
         if (okLan || okWan) return "上次探测 · 局域网 " + a + " · 外网 " + b;
