@@ -11,6 +11,7 @@ Chrome 只在这类"安全上下文"里放开 navigator.clipboard，
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import ctypes
@@ -300,9 +301,31 @@ border:1px solid var(--card-bd);border-bottom:none}
 #pwsheet .pwt b{font-size:15px;font-weight:600;flex:1;min-width:0;white-space:nowrap}
 #pwsheet .pwt .hint{white-space:nowrap;flex:none}
 #pwsheet .pwt button{flex:none;width:auto}
+/* 定时关机的常驻提示：定了计划就一直挂在顶上，剩多久一眼能看到 */
+#pwisle{position:fixed;left:50%;top:calc(6px + env(safe-area-inset-top));z-index:9990;
+display:none;align-items:center;gap:7px;padding:7px 13px;border-radius:999px;
+max-width:calc(100vw - 20px);background:var(--card-solid);border:1px solid var(--accent-bd);
+box-shadow:0 6px 20px rgba(0,0,0,.28);
+-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+font-size:12.5px;line-height:1.2;color:var(--fg);
+opacity:0;transform:translateX(-50%) translateY(-10px);
+transition:opacity .22s ease,transform .22s ease}
+#pwisle.on{display:flex;opacity:1;transform:translateX(-50%) translateY(0)}
+#pwisle .pwi{width:7px;height:7px;flex:none;border-radius:50%;background:var(--accent);
+box-shadow:0 0 8px var(--accent);animation:pwpulse 1.7s ease-in-out infinite}
+@keyframes pwpulse{0%,100%{opacity:1}50%{opacity:.30}}
+#pwisle b{font-weight:600;white-space:nowrap}
+#pwisle .t{color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+font-variant-numeric:tabular-nums}
+#pwisle.warn{border-color:rgba(255,159,67,.65)}
+#pwisle.warn .pwi{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+#pwisle.warn .t{color:var(--warn)}
+body.pw-isle .head{padding-top:50px}
 </style>
 </head>
-<body class="glass">
+<body class="@@BODY@@">
+
+<div id="pwisle"><i class="pwi"></i><b id="pwt1">定时关机</b><span class="t" id="pwt2"></span></div>
 
 <div id="clinlost">
   <div class="lcard">
@@ -474,7 +497,7 @@ border:1px solid var(--card-bd);border-bottom:none}
       </div>
     </div>
     <div class="card">
-      <div class="lab"><span>壁纸</span><span class="hint">只存在这台手机上</span></div>
+      <div class="lab"><span>壁纸</span><span class="hint">存在电脑上，换地址也一样</span></div>
       <div id="wprev" class="wprev empty">还没有壁纸</div>
       <button id="wpick">从相册选一张</button>
       <button id="wclear" class="ghost">去掉壁纸</button>
@@ -610,10 +633,27 @@ function human(n){
 }
 
 /* ---------- 外观 ---------- */
+/* 主题 / 玻璃 / 壁纸存在电脑上，不再靠 localStorage。
+   localStorage 按地址分区，局域网和外网两个地址各存一份，换个地址就全变默认。 */
+var SKIN = {
+  theme: document.body.classList.contains("light") ? "light" : "dark",
+  glass: document.body.classList.contains("glass") ? "1" : "0",
+  wall: false,
+  wallv: 0
+};
+function uiPost(obj){
+  try{
+    fetch("/api/ui?t=" + T, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(obj),
+      cache: "no-store"
+    }).catch(function(){});
+  }catch(e){}
+}
+function wallUrl(v){ return "/api/wall?t=" + T + "&v=" + (v || 0); }
 function look(){
-  var th = localStorage.getItem("fm_theme") || "dark";
-  var gl = localStorage.getItem("fm_glass");
-  if(gl === null) gl = "1";
+  var th = SKIN.theme, gl = SKIN.glass;
   if(Q.get("th")) th = Q.get("th");
   if(Q.get("gl")) gl = Q.get("gl");
   document.body.classList.toggle("light", th === "light");
@@ -627,16 +667,18 @@ function look(){
 }
 document.querySelectorAll(".seg button[data-th]").forEach(function(b){
   b.onclick = function(){
-    localStorage.setItem("fm_theme", b.dataset.th);
+    SKIN.theme = b.dataset.th;
     if(Q.get("th")){ Q.delete("th"); }
     look();
+    uiPost({theme: SKIN.theme});
   };
 });
 document.querySelectorAll(".seg button[data-gl]").forEach(function(b){
   b.onclick = function(){
-    localStorage.setItem("fm_glass", b.dataset.gl);
+    SKIN.glass = b.dataset.gl;
     if(Q.get("gl")){ Q.delete("gl"); }
     look();
+    uiPost({glass: SKIN.glass});
   };
 });
 
@@ -682,21 +724,43 @@ $("wfile").onchange = function(){
   if(!f){ return; }
   say("正在处理…");
   shrinkImg(f, 1400, 0.78, function(u){
-    try{
-      localStorage.setItem("fm_wall", u);
-      applyWall(u);
-      say("壁纸换好了", "var(--accent)");
-    }catch(e){
-      say("这张存不下，换张小点的图", "var(--warn)");
-    }
+    applyWall(u);
+    SKIN.wall = true;
+    say("壁纸换好了", "var(--accent)");
+    uiPost({wall: u});
   });
 };
 $("wclear").onclick = function(){
-  localStorage.removeItem("fm_wall");
   applyWall("");
+  SKIN.wall = false;
+  uiPost({wall: ""});
   say("已去掉壁纸");
 };
-applyWall(localStorage.getItem("fm_wall") || "");
+/* 外观统一存在电脑上：先从电脑拉，拉不到（升级后第一次）就把手机本地存过的搬上去 */
+fetch("/api/ui?t=" + T, {cache: "no-store"}).then(function(r){ return r.json(); }).then(function(j){
+  var u = (j && j.ui) || {};
+  if(u.saved !== true){
+    var lw = localStorage.getItem("fm_wall") || "";
+    var lt = localStorage.getItem("fm_theme") || "";
+    var lg = localStorage.getItem("fm_glass") || "";
+    if(lt){ SKIN.theme = (lt === "light") ? "light" : "dark"; }
+    if(lg){ SKIN.glass = (lg === "0") ? "0" : "1"; }
+    look();
+    if(lw){ applyWall(lw); SKIN.wall = true; }
+    var pay = {};
+    if(lt){ pay.theme = SKIN.theme; }
+    if(lg){ pay.glass = SKIN.glass; }
+    if(lw){ pay.wall = lw; }
+    if(pay.theme || pay.glass || pay.wall){ uiPost(pay); }
+  }else{
+    SKIN.theme = (u.theme === "light") ? "light" : "dark";
+    SKIN.glass = (u.glass === "0") ? "0" : "1";
+    SKIN.wall = !!u.wall;
+    SKIN.wallv = u.wallv || 0;
+    look();
+    applyWall(SKIN.wall ? wallUrl(SKIN.wallv) : "");
+  }
+}).catch(function(){});
 
 /* ---------- 分页 ---------- */
 function gotoPage(i){
@@ -1404,6 +1468,20 @@ function pwPaint(j){
   if(!j) return;
   pwOn = !!j.on;
   var hint = $("pwhint"), now = $("pwnow"), off = $("pwoff"), line = $("pwline");
+  // 顶上的常驻提示：定了计划就一直挂着，剩多久一直跟着走
+  var isle = $("pwisle"), it1 = $("pwt1"), it2 = $("pwt2");
+  if(isle && it1 && it2){
+    if(j.on){
+      it1.textContent = (j.mode_text || "关机") + " " + (j.at_text || "");
+      it2.textContent = "还剩 " + pwAgo(j.left);
+      isle.classList.add("on");
+      isle.classList.toggle("warn", j.left <= 60);
+    }else{
+      isle.classList.remove("on");
+      isle.classList.remove("warn");
+    }
+  }
+  document.body.classList.toggle("pw-isle", !!j.on);
   if(!hint || !now) return;
   if(j.on){
     hint.textContent = (j.mode_text || "关机") + " · " + (j.at_text || "");
@@ -1480,7 +1558,8 @@ document.querySelectorAll("#pwmode button").forEach(function(b){
     pwState();
   };
   pwState();
-  setInterval(function(){ if(curPage === 0) pwState(); }, 3000);
+  // 定了计划就一直跟（顶上那条要跟着走），没计划时只在状态页刷，省点流量
+  setInterval(function(){ if(curPage === 0 || pwOn) pwState(); }, 3000);
 })();
 (function(){
   // 状态页只留一行入口：这些按钮点一下电脑就动手，摊在首页太容易误触
@@ -1489,6 +1568,8 @@ document.querySelectorAll("#pwmode button").forEach(function(b){
   btn.onclick = function(){ sheet.classList.add("on"); pwState(); };
   close.onclick = function(){ sheet.classList.remove("on"); };
   sheet.onclick = function(e){ if(e.target === sheet) sheet.classList.remove("on"); };
+  var isle = $("pwisle");
+  if(isle) isle.onclick = function(){ sheet.classList.add("on"); pwState(); };
 })();
 </script>
 </body></html>
@@ -1540,6 +1621,109 @@ def _app_dir() -> Path:
     return app_dir()
 
 
+# ---------------------------------------------------------------- 手机页外观
+# 主题 / 玻璃 / 壁纸原来只存在手机浏览器的 localStorage 里，而 localStorage 是
+# 按地址分区的：局域网 http://192.168.x.x:8848 和外网 http://100.x.x.x:8848
+# 在浏览器看来是两个不同的站点，各存一份。于是同一个人换个地址进来，
+# 壁纸和主题就全变回默认了。改成存电脑上，任何地址进来读的都是同一份。
+UI_NAME = "ui_skin.json"
+UI_WALL = "ui_wall.jpg"
+UI_WALL_MAX = 4 << 20        # 壁纸最大 4MB（页面那侧已经压到 1400px/0.78）
+
+
+def _ui_path() -> Path:
+    return _app_dir() / UI_NAME
+
+
+def _ui_wall_path() -> Path:
+    return _app_dir() / UI_WALL
+
+
+def _ui_read_skin() -> dict:
+    try:
+        p = _ui_path()
+        if not p.exists():
+            return {}
+        d = json.loads(p.read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ui_write_skin(d: dict) -> None:
+    try:
+        p = _ui_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+
+
+def ui_load() -> dict:
+    """给页面用的外观快照：主题、玻璃、壁纸有没有、壁纸版本号。"""
+    d = _ui_read_skin()
+    wall = _ui_wall_path()
+    has = False
+    try:
+        has = wall.exists() and wall.stat().st_size > 0
+    except OSError:
+        has = False
+    return {
+        "saved": bool(d),
+        "theme": str(d.get("theme") or "dark"),
+        "glass": str(d.get("glass") or "1"),
+        "wall": has,
+        "wallv": int(d.get("wallv") or 0) if has else 0,
+    }
+
+
+def _ui_drop_wall() -> None:
+    try:
+        p = _ui_wall_path()
+        if p.exists():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def ui_save(data: dict) -> dict:
+    """手机页改了外观就写回电脑。壁纸按图片落盘，不塞进 json。"""
+    cur = _ui_read_skin()
+    if not isinstance(data, dict):
+        data = {}
+    if "theme" in data:
+        th = str(data.get("theme") or "dark").strip().lower()
+        cur["theme"] = "light" if th == "light" else "dark"
+    if "glass" in data:
+        gl = str(data.get("glass") or "1").strip()
+        cur["glass"] = "0" if gl in ("0", "off", "false") else "1"
+    if "wall" in data:
+        raw = data.get("wall")
+        raw = raw if isinstance(raw, str) else ""
+        if not raw:
+            _ui_drop_wall()
+            cur["wallv"] = 0
+        else:
+            b64 = raw
+            head = "base64,"
+            if b64.startswith("data:") and head in b64:
+                b64 = b64.split(head, 1)[1]
+            try:
+                blob = base64.b64decode(b64, validate=False)
+            except (ValueError, TypeError):
+                blob = b""
+            if blob and len(blob) <= UI_WALL_MAX:
+                try:
+                    p = _ui_wall_path()
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(blob)
+                    cur["wallv"] = int(time.time())
+                except OSError:
+                    pass
+    _ui_write_skin(cur)
+    return ui_load()
+
+
 def _safe_name(raw: str) -> str:
     """只留文件名本身，挡掉 ../ 之类的路径穿越。"""
     name = os.path.basename((raw or "").replace("\\", "/")).strip()
@@ -1553,6 +1737,11 @@ FW_RULE = "燧镜剪贴板-local"        # 第二版：按同子网放行，跟�
 FW_RULE_UDP = "燧镜剪贴板-local-udp"  # 同一条思路，专给「自动发现」用的 UDP
 FW_PORTS = "8848,8850,8852,8860,8870"
 FW_DISC = "8849"                    # App 广播找电脑的口；少了这条规则，手机永远发现不到电脑
+# 放行范围。只写 localsubnet 不够用：ZeroTier / Tailscale 这类虚拟网卡分到的 10.x、
+# 172.x 在部分 Windows 上不算「本地子网」，规则看着在、外面的人却进不来。
+# 私有网段全放开，公网地址仍然挡住。Tailscale 给的是 100.64.0.0/10（CGNAT 段），
+# 不在私有网段里，单独列出来。
+FW_REMOTE = "localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
 
 
 def _rule_exists(name: str) -> bool:
@@ -1569,21 +1758,56 @@ def _rule_exists(name: str) -> bool:
     return r.returncode == 0
 
 
+def _rule_covers(name: str, needle: str = "10.0.0.0/8") -> bool:
+    """规则不但在，放行范围也得够。
+
+    老版本只放行 localsubnet，ZeroTier 那种虚拟网卡在部分 Windows 上过不来。
+    这条判断让升级后的用户重新看到「放行防火墙」，点一次就把范围换新。
+    """
+    try:
+        r = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
+            capture_output=True,
+            timeout=8,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True  # 查不出来就别拿这个吓唬人
+    if r.returncode != 0:
+        return False
+    raw = (r.stdout or b"") + (r.stderr or b"")
+    for enc in ("utf-8", "gbk", "mbcs"):
+        try:
+            if needle in raw.decode(enc, "ignore"):
+                return True
+        except LookupError:
+            continue
+    return False
+
+
 def firewall_ok() -> bool:
-    """TCP 和 UDP 两条都得在。
+    """TCP 和 UDP 两条都得在，而且范围要够 Wide。
 
     只查 TCP 是之前那个坑：网页能连、配对能通，但手机的「自动发现」一直在门口被挡，
     表现就是「自动发现电脑从来没连上过」。
     """
-    return _rule_exists(FW_RULE) and _rule_exists(FW_RULE_UDP)
+    return (
+        _rule_exists(FW_RULE)
+        and _rule_exists(FW_RULE_UDP)
+        and _rule_covers(FW_RULE)
+        and _rule_covers(FW_RULE_UDP)
+    )
 
 
 def allow_firewall() -> tuple[bool, str]:
-    """加一条「仅同一子网可入」的放行规则。要 UAC，用户点「是」才生效。
+    """加一条「私有网段可入」的放行规则。要 UAC，用户点「是」才生效。
 
     为什么不按网络类别放行：Windows 常把家里的 WiFi 标成「公用网络」，
-    那种情况下只放行「专用」的规则等于没放行。改成按子网限定，
-    不管是公用还是专用都能连，而外面的机器还是进不来。
+    那种情况下只放行「专用」的规则等于没放行。
+
+    为什么不止 localsubnet：ZeroTier / Tailscale 这类虚拟网卡在部分 Windows 上
+    不算「本地子网」，只写 localsubnet 会让从外网回来的手机进不来。
+    现在私有网段全放开，公网地址仍然进不来。
     """
     lines = [
         "@echo off",
@@ -1592,11 +1816,11 @@ def allow_firewall() -> tuple[bool, str]:
         f'netsh advfirewall firewall delete rule name="{FW_RULE_UDP}" >nul 2>&1',
         (
             f'netsh advfirewall firewall add rule name="{FW_RULE}" dir=in action=allow '
-            f"protocol=TCP localport={FW_PORTS} profile=any remoteip=localsubnet"
+            f"protocol=TCP localport={FW_PORTS} profile=any remoteip={FW_REMOTE}"
         ),
         (
             f'netsh advfirewall firewall add rule name="{FW_RULE_UDP}" dir=in action=allow '
-            f"protocol=UDP localport={FW_DISC} profile=any remoteip=localsubnet"
+            f"protocol=UDP localport={FW_DISC} profile=any remoteip={FW_REMOTE}"
         ),
     ]
     bat = os.path.join(tempfile.gettempdir(), "flint_fw.bat")
@@ -1707,6 +1931,14 @@ class LanBridge(QtCore.QObject):
     @property
     def port(self) -> int:
         return self._port
+
+    # ---------------------------------------------------------------- 外观
+    def ui_get(self) -> dict:
+        """手机页的外观（主题 / 玻璃 / 壁纸）存在电脑上，换地址也一致。"""
+        return ui_load()
+
+    def ui_set(self, data: dict) -> dict:
+        return ui_save(data)
 
     def sys(self) -> dict:
         if not self.sys_provider:
@@ -2160,7 +2392,13 @@ def _make_handler(bridge: LanBridge):
                 if not self._ok():
                     self._send(403, "链接不对，回电脑上重新扫一下二维码。".encode("utf-8"))
                     return
-                html = PAGE.replace("@@T@@", self._tok())
+                skin = bridge.ui_get()
+                cls = "glass" if skin.get("glass") == "1" else ""
+                if skin.get("theme") == "light":
+                    cls = (cls + " light").strip()
+                html = (
+                    PAGE.replace("@@T@@", self._tok()).replace("@@BODY@@", cls)
+                )
                 self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
                 return
             if path == "/favicon.ico":
@@ -2196,6 +2434,33 @@ def _make_handler(bridge: LanBridge):
                 return
             if not self._ok():
                 self._send(403, b'{"ok":false}', "application/json")
+                return
+            if path == "/api/ui":
+                body = json.dumps(
+                    {"ok": True, "ui": bridge.ui_get()}, ensure_ascii=False
+                )
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
+            if path == "/api/wall":
+                # 壁纸落成一张图，带强缓存：换壁纸时 wallv 变，URL 跟着变，缓存自然失效。
+                try:
+                    blobs = _ui_wall_path().read_bytes()
+                except OSError:
+                    blobs = b""
+                if not blobs:
+                    self._send(404, b"none")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(blobs)))
+                self.send_header("Cache-Control", "public, max-age=604800, immutable")
+                self.send_header("ETag", 'W/"%d"' % len(blobs))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                try:
+                    self.wfile.write(blobs)
+                except OSError:
+                    pass
                 return
             if path == "/api/yuanjing":
                 # 手机已经连着燧镜这一页了，就别让它退出去再扫码：远镜开着的话，
@@ -2315,6 +2580,20 @@ def _make_handler(bridge: LanBridge):
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = 0
+
+            if path == "/api/ui":
+                # 手机页改外观：{"theme":"dark"|"light","glass":"0"|"1","wall":"data:image/jpeg;base64,..."} / "wall":""
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    data = json.loads(raw.decode("utf-8", "replace") or "{}")
+                except Exception:  # noqa: BLE001
+                    data = {}
+                data = data if isinstance(data, dict) else {}
+                body = json.dumps(
+                    {"ok": True, "ui": bridge.ui_set(data)}, ensure_ascii=False
+                )
+                self._send(200, body.encode("utf-8"), "application/json")
+                return
 
             if path == "/api/shot_now":
                 if length:
