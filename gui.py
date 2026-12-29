@@ -156,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.24.0"
+APP_VERSION = "v1.24.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ def audio_icon_pixmap(name: str = "", size: int = 22, warn: bool = False) -> QtG
     px.fill(QtCore.Qt.transparent)
     p = QtGui.QPainter(px)
     p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-    color = QtGui.QColor("#ff8a6b") if warn else QtGui.QColor("#23e2c8")
+    color = QtGui.QColor("#ff8a6b") if warn else QtGui.QColor(_accent_color())
     p.setPen(QtGui.QPen(color, max(1.6, size / 10.0)))
     p.setBrush(QtGui.QColor(0, 0, 0, 0))
 
@@ -233,7 +233,7 @@ def audio_switch_icon(name: str = "", size: int = 24) -> QtGui.QIcon:
     dev = audio_icon_pixmap(name, 16).pixmap(16, 16)
     p.drawPixmap(QtCore.QRectF(0, (size - 16) / 2.0, 16, 16), dev, QtCore.QRectF(0, 0, 16, 16))
 
-    color = QtGui.QColor("#23e2c8")
+    color = QtGui.QColor(_accent_color())
     p.setPen(QtGui.QPen(color, 1.4))
     x0, x1 = size * 0.72, size * 0.97
     cx = (x0 + x1) / 2.0
@@ -802,6 +802,17 @@ def apply_theme() -> None:
         _REPLAYING = False
 
     _STYLE_LOG[:] = [(r, t) for r, t in _STYLE_LOG if r() is not None]
+
+    # 3. 画进 pixmap 的图标不吃样式表，照新主色重画一遍
+    _redraw_drawn_icons()
+    # 4. 音频那几个图标要连设备名一起重画（耳机还是喇叭，取决于当前输出）
+    for w in QtWidgets.QApplication.topLevelWidgets():
+        fn = getattr(w, "refresh_audio_tray", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -4967,10 +4978,17 @@ class ToolTile(QtWidgets.QFrame):
         lay.setContentsMargins(4, 8, 4, 8)
         lay.setSpacing(6)
         self._kind = kind
+        self._icon_size = size * 0.42
         self.icon = QtWidgets.QLabel()
         self.icon.setStyleSheet("background:transparent;border:none;")
         self.icon.setAlignment(Qt.AlignCenter)
-        self.icon.setPixmap(_tile_pixmap(kind, color=_accent_color(), size=size * 0.42))
+        self.icon.setPixmap(_tile_pixmap(kind, color=_accent_color(), size=self._icon_size))
+        _on_drawn_icon(
+            self,
+            lambda w: w.icon.setPixmap(
+                _tile_pixmap(w._kind, color=_accent_color(), size=w._icon_size)
+            ),
+        )
         lay.addWidget(self.icon, 1)
         self.caption = None
         if title:
@@ -5006,10 +5024,17 @@ class ToolCard(QtWidgets.QFrame):
         lay.setContentsMargins(6, 8, 6, 7)
         lay.setSpacing(3)
         self._kind = kind
+        self._icon_size = h * 0.34
         self.icon = QtWidgets.QLabel()
         self.icon.setStyleSheet("background:transparent;border:none;")
         self.icon.setAlignment(Qt.AlignCenter)
-        self.icon.setPixmap(_tile_pixmap(kind, color=_accent_color(), size=h * 0.34))
+        self.icon.setPixmap(_tile_pixmap(kind, color=_accent_color(), size=self._icon_size))
+        _on_drawn_icon(
+            self,
+            lambda w: w.icon.setPixmap(
+                _tile_pixmap(w._kind, color=_accent_color(), size=w._icon_size)
+            ),
+        )
         lay.addWidget(self.icon, 1)
         self.caption = QtWidgets.QLabel(title)
         self.caption.setAlignment(Qt.AlignCenter)
@@ -5030,6 +5055,30 @@ def _accent_color() -> str:
         return theme.current().colors.get("accent", "#20ffe0")
     except Exception:  # noqa: BLE001
         return "#20ffe0"
+
+
+# 手画的图标是画进 pixmap 的，样式表管不到它们：切皮肤那一遍如果只是重放 QSS，
+# 这些图还留着上一个主题的主色。凡是画出来的图标都在这儿登个记，换皮肤时照
+# 当前主色重画。owner 一销毁就自动摘掉。
+_DRAWN_ICONS: list = []      # [(weakref(owner), redraw)]
+
+
+def _on_drawn_icon(owner, redraw) -> None:
+    _DRAWN_ICONS.append((weakref.ref(owner), redraw))
+
+
+def _redraw_drawn_icons() -> None:
+    keep = []
+    for ref, redraw in _DRAWN_ICONS:
+        w = ref()
+        if w is None:
+            continue
+        try:
+            redraw(w)
+        except Exception:  # noqa: BLE001
+            pass
+        keep.append((ref, redraw))
+    _DRAWN_ICONS[:] = keep
 
 
 def _fg1_color() -> str:
@@ -10709,7 +10758,7 @@ class AutoClickWindow(QtWidgets.QWidget):
         )
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.setFixedSize(400, 206)
+        self.setFixedSize(400, 244)
         self._drag = None
         # 底纹：跟主窗口同一张壁纸，切过来不像另一个软件
         self.backdrop = artbg.Backdrop(self, getattr(win, "cfg", None), opacity=0.28)
@@ -10775,6 +10824,21 @@ class AutoClickWindow(QtWidgets.QWidget):
         row.addWidget(self.go_btn)
         lay.addLayout(row)
 
+        # 长按：勾上之后不按固定频率一直点，而是按住那个键才点、松手就停。
+        # 按住与否靠 Raw Input 看真实的硬件事件（见 core/mouse_hold.py）。
+        self.chk_hold = QtWidgets.QCheckBox("长按才点 —— 按住开始，松手就停")
+        self.chk_hold.setToolTip(
+            "勾上后不用点「开始」：按住上面选的那个鼠标键就一直点，松开就停"
+        )
+        self.chk_hold.setChecked(bool(getattr(win, "ac_hold", False)))
+        self.chk_hold.toggled.connect(self._on_hold_toggled)
+        lay.addWidget(self.chk_hold)
+
+        self.watcher = None
+        self._hold_note = ""
+        if self.chk_hold.isChecked():
+            QTimer.singleShot(0, lambda: self._on_hold_toggled(True))
+
         tip = QtWidgets.QLabel(
             "就在鼠标当前的位置点，不动光标。开始后按 Ctrl+Alt+C 也能停；"
             "关掉这个窗、退出程序、点「全部还原」都会停。"
@@ -10813,11 +10877,108 @@ class AutoClickWindow(QtWidgets.QWidget):
     # ------------------------------------------------------------------
     def _on_btn(self) -> None:
         self.win.set_ac_btn(str(self.cmb_btn.currentData() or "left"))
+        if self.chk_hold.isChecked() and self.watcher is not None:
+            # 换键要重开监听，Raw Input 是按指定键的位来判断的
+            try:
+                self.watcher.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            ok, msg = self.watcher.start(str(self.cmb_btn.currentData() or "left"))
+            if not ok:
+                self._fail_hold(msg)
+                return
+            if self.clicker.is_running:
+                self.clicker.stop()
         self._sync()
 
     def _on_cps(self) -> None:
         self.win.set_ac_cps(int(self.cmb_cps.currentData() or 10))
         self._sync()
+
+    # ---- 长按 -----------------------------------------------------------
+    def _btn_label(self) -> str:
+        return {"left": "左键", "right": "右键", "middle": "中键"}.get(
+            str(self.cmb_btn.currentData() or "left"), "鼠标键"
+        )
+
+    def _on_hold_toggled(self, on: bool) -> None:
+        on = bool(on)
+        try:
+            self.win.ac_hold = on
+        except Exception:  # noqa: BLE001
+            pass
+        if not on:
+            self._stop_hold(quiet=True)
+            self.refresh()
+            return
+        try:
+            from core import mouse_hold
+        except Exception as exc:  # noqa: BLE001
+            self._fail_hold(f"长按用不了（{exc}）")
+            return
+        if self.watcher is None:
+            self.watcher = mouse_hold.HoldWatcher(self)
+            self.watcher.held.connect(self._on_held)
+        ok, msg = self.watcher.start(str(self.cmb_btn.currentData() or "left"))
+        if not ok:
+            self._fail_hold(msg)
+            return
+        self._hold_note = msg
+        # 普通连点还在跑就先收了，两种模式不能叠在一起
+        if self.clicker.is_running:
+            self.clicker.stop()
+        self.refresh()
+
+    def _fail_hold(self, msg: str) -> None:
+        self.chk_hold.blockSignals(True)
+        self.chk_hold.setChecked(False)
+        self.chk_hold.blockSignals(False)
+        try:
+            self.win.ac_hold = False
+        except Exception:  # noqa: BLE001
+            pass
+        self._hold_note = ""
+        self.badge.setText(msg[:42])
+        self.badge.setStyleSheet("color:#ff6b6b; font-size:11px;")
+        self.refresh(keep_badge=True)
+
+    def _stop_hold(self, quiet: bool = True) -> None:
+        w = self.watcher
+        self.watcher = None
+        if w is not None:
+            try:
+                w.held.disconnect(self._on_held)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                w.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                w.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        self._hold_note = ""
+
+    def _on_held(self, held: bool) -> None:
+        if held:
+            ok, msg = self.clicker.start(
+                str(self.cmb_btn.currentData() or "left"),
+                float(self.cmb_cps.currentData() or 10),
+            )
+            if ok:
+                try:
+                    self.win.notify("input.click", "按住开点了", msg[:60])
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            if self.clicker.is_running:
+                self.clicker.stop()
+                try:
+                    self.win.notify("input.click", "松手，连点已停", "")
+                except Exception:  # noqa: BLE001
+                    pass
+        self.refresh()
 
     def _sync(self) -> None:
         try:
@@ -10852,21 +11013,36 @@ class AutoClickWindow(QtWidgets.QWidget):
             _nudge_off(self.go_btn)
         self._sync()
 
-    def refresh(self) -> None:
+    def refresh(self, keep_badge: bool = False) -> None:
         running = self.clicker.is_running
-        self.go_btn.setText("停止" if running else "开始连点")
+        hold = self.chk_hold.isChecked()
+        if hold:
+            self.go_btn.setText("待命中")
+            self.go_btn.setEnabled(False)
+            self.go_btn.setToolTip("长按模式下由按住 / 松开控制，取消上面的勾选就退出")
+        else:
+            self.go_btn.setEnabled(True)
+            self.go_btn.setToolTip("")
+            self.go_btn.setText("停止" if running else "开始连点")
         if running:
             self.badge.setText(self.clicker.state())
             self.badge.setStyleSheet("color:#20ffe0; font-size:11px;")
             if not self._timer.isActive():
                 self._timer.start()
+        elif hold:
+            if not keep_badge:
+                self.badge.setText("待命 · 按住%s就点" % self._btn_label())
+                self.badge.setStyleSheet("color:#7b8494; font-size:11px;")
+            self._timer.stop()
         else:
-            self.badge.setText("没在点")
-            self.badge.setStyleSheet("color:#7b8494; font-size:11px;")
+            if not keep_badge:
+                self.badge.setText("没在点")
+                self.badge.setStyleSheet("color:#7b8494; font-size:11px;")
             self._timer.stop()
 
     def closeEvent(self, event) -> None:
         # 窗一关就别在背后一直点了，省得找不到开关
+        self._stop_hold(quiet=True)
         if self.clicker.is_running:
             self.clicker.stop()
             try:
@@ -16764,6 +16940,7 @@ class MainWindow(QtWidgets.QWidget):
         self.clicker = autoclick.Clicker()
         self.ac_btn_key = "left"
         self.ac_cps = 10.0
+        self.ac_hold = False
         self.click_win = None
         self.click_tiles: List[object] = []
         self._replay_worker = None
