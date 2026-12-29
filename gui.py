@@ -50,6 +50,7 @@ from core.hotkey import (
 from core.flow import FlowLayout, FlowPage
 from core.eq_ui import EqPanel
 from core.icon import app_icon
+from core import wallpaper as wp_art
 
 
 def _asset_file(name: str) -> Path:
@@ -113,7 +114,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.21.0"
+APP_VERSION = "v1.22.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -2696,6 +2697,69 @@ CHANGELOG = [
 ]
 
 
+def _log_md_file() -> Path:
+    """更新日志的单一来源是工程根的 CHANGELOG.md。打包后落在 _internal 下。"""
+    meipass = getattr(sys, "_MEIPASS", None)
+    cands = []
+    if meipass:
+        cands.append(Path(meipass) / "CHANGELOG.md")
+    cands.append(app_dir() / "CHANGELOG.md")
+    cands.append(app_dir() / "_internal" / "CHANGELOG.md")
+    cands.append(Path(__file__).resolve().parent / "CHANGELOG.md")
+    for p in cands:
+        try:
+            if p.exists() and p.stat().st_size > 1024:
+                return p
+        except OSError:
+            continue
+    return cands[-1]
+
+
+def _plain_md(s: str) -> str:
+    """去掉行内 markdown 记号，界面里只留文字。"""
+    s = s.replace("**", "").replace("`", "")
+    s = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", s)
+    return s.strip()
+
+
+def _read_changelog():
+    """读 CHANGELOG.md → [(标题, [(类型, 文本)…])…]，类型 h 是小节名、t 是条目。
+
+    读不到或解析不出东西就返回 None，交给内置常量兜底。
+    """
+    try:
+        text = _log_md_file().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+    out, title, items = [], None, []
+    fence = False
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith("```"):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if s.startswith("## "):
+            if title:
+                out.append((title, items))
+            head = s[3:].strip()
+            m = re.match(r"^(v[\d.]+)\s*[（(]\s*([^）)]+?)\s*[）)]$", head)
+            title = f"{m.group(2)} · {m.group(1)}" if m else head
+            items = []
+        elif title and s.startswith("### "):
+            items.append(("h", _plain_md(s[4:])))
+        elif title and s.startswith("- "):
+            items.append(("t", _plain_md(s[2:])))
+        elif title and s and s[0] not in "#|!>":
+            # 段落正文也收进来，表头、引用、图片行跳过
+            items.append(("t", _plain_md(s)))
+    if title:
+        out.append((title, items))
+    return out or None
+
+
 class ChangeLogDialog(QtWidgets.QDialog):
     """更新日志：只读，能滚动，标日期。"""
 
@@ -2724,11 +2788,21 @@ class ChangeLogDialog(QtWidgets.QDialog):
         view = QtWidgets.QTextBrowser()
         view.setObjectName("LogView")
         view.setOpenExternalLinks(False)
+        data = _read_changelog()
+        if not data:
+            # 兜底：CHANGELOG.md 没打进包或读坏了，用内置的那几条
+            data = [(d, [("t", i) for i in its]) for d, its in CHANGELOG]
         html = []
-        for date, items in CHANGELOG:
+        for date, items in data:
             html.append(f'<div style="margin:14px 0 6px 0;color:#20ffe0;'
                         f'font-size:13px;font-weight:700">{date}</div>')
-            for it in items:
+            for kind, it in items:
+                if kind == "h":
+                    html.append(
+                        f'<div style="margin:9px 0 3px 4px;color:#8fa3bd;'
+                        f'font-size:12px;font-weight:600">{it}</div>'
+                    )
+                    continue
                 html.append(
                     f'<div style="margin:4px 0 4px 14px;color:#c9d2e0;'
                     f'font-size:12.5px;line-height:1.65">· {it}</div>'
@@ -6099,17 +6173,77 @@ class SettingsDialog(QtWidgets.QDialog):
         self.win.set_window_mode(mode)
 
     def _art_text(self) -> str:
+        if bool(getattr(self.win.cfg, "art_auto", False)):
+            _, label = wp_art.pick()
+            return f"当前：跟随节日与季节（今天用「{label}」那张）"
         p = self.win.art_path()
         return "当前：" + (p.name if p is not None else "未选择（会一直空着）")
+
+    def _auto_text(self) -> str:
+        if not bool(getattr(self.win.cfg, "art_auto", True)):
+            return "关掉后按你自己选的那张走，不再跟着日期换。"
+        _, label = wp_art.pick()
+        return f"今天用「{label}」，到节日或换季时自动换一张。"
 
     def _on_art_toggle(self, on: bool) -> None:
         self.win.set_art_enabled(bool(on))
         self.lb_art.setText(self._art_text())
 
+    def _on_art_auto_toggle(self, on: bool) -> None:
+        self.win.cfg.art_auto = bool(on)
+        if on and not bool(getattr(self.win.cfg, "art_show", False)):
+            # 勾了跟随却关着壁纸的话，看不到任何变化，顺手打开
+            self.win.cfg.art_show = True
+            self.chk_art.setChecked(True)
+        try:
+            self.win.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        self.win.refresh_art()
+        self.lb_art.setText(self._art_text())
+        self.lb_auto.setText(self._auto_text())
+
+    def _on_desk_auto_toggle(self, on: bool) -> None:
+        cfg = self.win.cfg
+        if on:
+            prev = wp_art.current_desktop()
+            if prev and Path(prev).is_file():
+                cfg.desk_prev = prev
+            cfg.desk_auto = True
+            try:
+                cfg.save()
+            except Exception:  # noqa: BLE001
+                pass
+            key, label = wp_art.pick()
+            p = wp_art.file_for(key)
+            if p is not None and wp_art.set_desktop(p):
+                self.win._desk_sent = str(p)
+                self.win.toast(f"桌面换成「{label}」那张了")
+            else:
+                self.win.toast("桌面没换成，可能被系统拦了", False)
+            self.lb_auto.setText(self._auto_text())
+            return
+
+        cfg.desk_auto = False
+        try:
+            cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+        prev = str(getattr(cfg, "desk_prev", "") or "")
+        if prev and Path(prev).is_file() and wp_art.set_desktop(Path(prev)):
+            self.win.toast("桌面还原成你原来那张了")
+        elif prev:
+            self.win.toast("原来那张找不到了，桌面留着现在这张", False)
+        else:
+            self.win.toast("没记下你原来的桌面，桌面留着现在这张", False)
+        self.lb_auto.setText(self._auto_text())
+
     def _art_pick(self) -> None:
         self.win.pick_art()
         self.chk_art.setChecked(bool(getattr(self.win.cfg, "art_show", False)))
+        self.chk_art_auto.setChecked(bool(getattr(self.win.cfg, "art_auto", False)))
         self.lb_art.setText(self._art_text())
+        self.lb_auto.setText(self._auto_text())
 
     def _art_clear(self) -> None:
         self.win.clear_art()
@@ -6444,6 +6578,21 @@ class SettingsDialog(QtWidgets.QDialog):
         self.chk_art.setChecked(bool(getattr(self.cfg, "art_show", False)))
         self.chk_art.toggled.connect(self._on_art_toggle)
         lay.addWidget(self.chk_art)
+
+        self.chk_art_auto = QtWidgets.QCheckBox("窗口壁纸跟随节日与季节（春节、元宵、清明…＋春夏秋冬）")
+        self.chk_art_auto.setChecked(bool(getattr(self.cfg, "art_auto", True)))
+        self.chk_art_auto.toggled.connect(self._on_art_auto_toggle)
+        lay.addWidget(self.chk_art_auto)
+
+        self.chk_desk = QtWidgets.QCheckBox("同时换成电脑桌面壁纸（关掉会还原原来的桌面）")
+        self.chk_desk.setChecked(bool(getattr(self.cfg, "desk_auto", False)))
+        self.chk_desk.toggled.connect(self._on_desk_auto_toggle)
+        lay.addWidget(self.chk_desk)
+
+        self.lb_auto = QtWidgets.QLabel(self._auto_text())
+        self.lb_auto.setObjectName("Hint")
+        self.lb_auto.setWordWrap(True)
+        lay.addWidget(self.lb_auto)
 
         self.lb_art = QtWidgets.QLabel(self._art_text())
         self.lb_art.setObjectName("Hint")
@@ -18958,9 +19107,50 @@ class MainWindow(QtWidgets.QWidget):
         self._art_timer.setSingleShot(True)
         self._art_timer.setInterval(120)
         self._art_timer.timeout.connect(self.refresh_art)
+        # 节日 / 季节每小时对一次表，跨天就换图；桌面那层跟着一起走
+        self._auto_key = str(getattr(self.cfg, "auto_key", "") or "")
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setInterval(60 * 60 * 1000)
+        self._auto_timer.timeout.connect(self._tick_auto_wallpaper)
+        self._auto_timer.start()
+        QTimer.singleShot(1200, self._tick_auto_wallpaper)
 
     def art_path(self):
+        # 跟随节日 / 季节时，路径每天由 pick() 算，用户自己选的图先让位
+        if bool(getattr(self.cfg, "art_auto", False)):
+            p = wp_art.file_for(wp_art.pick()[0])
+            if p is not None:
+                return p
         return artwork.resolve(getattr(self.cfg, "art_file", "") or "")
+
+    def _tick_auto_wallpaper(self) -> None:
+        """跨天 / 换节日时把窗口壁纸换掉，桌面那层按开关跟上。"""
+        key, label = wp_art.pick()
+        today_path = wp_art.file_for(key)
+        # 同一节日可能换图（春节按年份换生肖），所以签名带上文件名
+        sig = key + ("|" + today_path.name if today_path is not None else "")
+        changed = sig != self._auto_key and key != self._auto_key
+        if changed:
+            self._auto_key = sig
+            self.cfg.auto_key = sig
+            try:
+                self.cfg.save()
+            except Exception:  # noqa: BLE001
+                pass
+        if changed and bool(getattr(self.cfg, "art_show", False)) and bool(
+            getattr(self.cfg, "art_auto", False)
+        ):
+            self.refresh_art()
+            if self.isVisible():
+                self.toast(f"壁纸换成了「{label}」那张")
+        if not bool(getattr(self.cfg, "desk_auto", False)):
+            return
+        p = wp_art.file_for(key)
+        if p is None or str(p) == str(getattr(self, "_desk_sent", "")):
+            return
+        if wp_art.set_desktop(p):
+            self._desk_sent = str(p)
+            log.info("桌面壁纸换成 %s（%s）", p.name, label)
 
     def refresh_art(self) -> None:
         """读图、摆位置；开关一变顺手把卡片透明度调一下。"""
@@ -20157,6 +20347,8 @@ class MainWindow(QtWidgets.QWidget):
             return
         self.cfg.art_file = name
         self.cfg.art_show = True
+        # 自己挑了图就不再跟着节日换，想恢复在设置里重新勾上
+        self.cfg.art_auto = False
         try:
             self.cfg.save()
         except Exception:  # noqa: BLE001
@@ -20166,6 +20358,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def clear_art(self) -> None:
         self.cfg.art_show = False
+        self.cfg.art_auto = False
         try:
             self.cfg.save()
         except Exception:  # noqa: BLE001
