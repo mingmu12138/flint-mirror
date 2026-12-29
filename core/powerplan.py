@@ -211,6 +211,52 @@ def parse_mode(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 留痕
+# ---------------------------------------------------------------------------
+def _log_path():
+    """audit.log 与 security.log 同级，都在数据目录下。"""
+    try:
+        from core.store import app_dir
+
+        return app_dir() / "audit.log"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _audit(action: str, mode: str = "", source: str = "", code: str = "",
+           result: str = "") -> None:
+    """关机 / 重启 / 睡眠留一行痕。
+
+    这三件事不可撤销（系统那 30 秒的撤销窗口一过就没了），要事后能回答
+    「谁、从哪条路、什么时候、让这台机器关掉」。只记四类事件：
+
+        set     定下计划（含目标时刻与模式）
+        cancel  撤掉计划
+        fire    到点动手了
+        error   动手失败
+
+    字段固定六列、Tab 分隔：时间、动作、模式、来源、连接码、结果。
+    不记就不写文件，写失败也不影响动作本身。
+    """
+    p = _log_path()
+    if p is None:
+        return
+    try:
+        line = "%s\t%s\t%s\t%s\t%s\t%s\n" % (
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            action,
+            MODES.get(mode, mode or "-"),
+            source or "-",
+            code or "-",
+            result or "-",
+        )
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
 # 执行
 # ---------------------------------------------------------------------------
 def abort_pending() -> None:
@@ -221,22 +267,27 @@ def abort_pending() -> None:
         pass
 
 
-def execute(mode: str) -> bool:
+def execute(mode: str, source: str = "", code: str = "") -> bool:
     """真的动手。用了 30 秒的缓冲，这 30 秒里 `shutdown /a` 还能救回来。"""
     mode = mode if mode in MODES else "off"
+    ok = False
     try:
         if mode == "sleep":
             # 0=不休眠到磁盘，1=允许待机，0=不强制
-            return bool(ctypes.windll.powrprof.SetSuspendState(0, 1, 0))
-        flag = "/r" if mode == "reboot" else "/s"
-        note = "燧镜：%s" % MODES[mode]
-        subprocess.Popen(
-            ["shutdown", flag, "/t", "30", "/c", note],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return True
+            ok = bool(ctypes.windll.powrprof.SetSuspendState(0, 1, 0))
+        else:
+            flag = "/r" if mode == "reboot" else "/s"
+            note = "燧镜：%s" % MODES[mode]
+            subprocess.Popen(
+                ["shutdown", flag, "/t", "30", "/c", note],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            ok = True
     except Exception:  # noqa: BLE001
-        return False
+        ok = False
+    _audit("fire" if ok else "error", mode, source, code,
+           "ok" if ok else "调用失败")
+    return ok
 
 
 def preview(text: str, now: Optional[datetime] = None) -> Tuple[Optional[datetime], str, str]:
@@ -267,6 +318,8 @@ class Plan(QtCore.QObject):
         self._at: Optional[datetime] = None
         self._mode = "off"
         self._warned: set = set()
+        self._source = ""      # 这个计划是谁定的：桌面 / 局域网 / Tailscale / 公网
+        self._code = ""        # 手机那边用的是哪一枚连接码
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._tick)
@@ -298,18 +351,28 @@ class Plan(QtCore.QObject):
         }
 
     # -- 改 ----------------------------------------------------------------
-    def set(self, at: datetime, mode: str = "off") -> bool:
+    def set(self, at: datetime, mode: str = "off", source: str = "",
+            code: str = "") -> bool:
         gap = (at - datetime.now()).total_seconds()
         if gap < MIN_AHEAD or gap > MAX_AHEAD:
+            _audit("reject", mode, source, code, "超出可定范围")
             return False
         self._at = at
         self._mode = mode if mode in MODES else "off"
+        self._source = source or ""
+        self._code = str(code or "")
         self._warned.clear()
+        _audit("set", self._mode, self._source, self._code,
+               at.strftime("%Y-%m-%d %H:%M"))
         self.changed.emit()
         return True
 
-    def cancel(self) -> bool:
+    def cancel(self, source: str = "", code: str = "") -> bool:
         had = self._at is not None
+        if had:
+            # 谁撤的不一定等于谁定的，优先记这一次的来路
+            _audit("cancel", self._mode, source or self._source,
+                   code or self._code, "撤销")
         self._at = None
         self._warned.clear()
         abort_pending()          # 万一已经进了系统那 30 秒倒计时，一并撤
@@ -330,8 +393,9 @@ class Plan(QtCore.QObject):
                     self.warn.emit(mark)
             return
         mode = self._mode
+        src, code = self._source, self._code
         self._at = None
-        execute(mode)
+        execute(mode, src, code)
         self.fire.emit(mode)
         self.changed.emit()
 
