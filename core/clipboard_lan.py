@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import json
 import ctypes
 import mimetypes
@@ -1805,7 +1806,27 @@ def _log_reject(where: str, raw: str, why: str = "") -> None:
         pass
 
 
+def _src_label(ip: str) -> str:
+    """这条请求从哪条路进来的：本机 / 局域网 / Tailscale / 公网。
+
+    只看网段，不做反查 —— 反查要等 DNS，会拖慢日志。
+    Tailscale 给的是 100.64.0.0/10（CGNAT 段），不属于私有网段，要单独认。
+    """
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except (ValueError, TypeError):
+        return str(ip or "")[:40] or "-"
+    if addr.is_loopback:
+        return "本机"
+    if addr.version == 4 and addr in _CGNAT:
+        return "Tailscale"
+    if addr.is_private or addr.is_link_local:
+        return "局域网"
+    return "公网"
+
+
 CREATE_NO_WINDOW = 0x08000000
+_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")   # Tailscale 地址段，不是私有网段
 FW_RULE_OLD = "燧镜剪贴板"          # 第一版：只放行专用网络，家用 WiFi 被标"公用"时会失效
 FW_RULE = "燧镜剪贴板-local"        # 第二版：按同子网放行，跟网络类别无关
 FW_RULE_UDP = "燧镜剪贴板-local-udp"  # 同一条思路，专给「自动发现」用的 UDP
@@ -2714,8 +2735,12 @@ def _make_handler(bridge: LanBridge):
                     self._send(503, body.encode("utf-8"), "application/json")
                     return
                 what = str(data.get("do") or "set").strip().lower()
+                # 留痕用：这一条是从哪条路进来的、拿的是哪一枚连接码。
+                # 连接码读当前值，不调 pair_code() —— 那会顺手换掉代码并刷新有效期。
+                src = _src_label(self.client_address[0] if self.client_address else "")
+                code = str(getattr(bridge, "_pair_code", "") or "")
                 if what == "cancel":
-                    had = bool(plan.cancel())
+                    had = bool(plan.cancel(src, code))
                     body = json.dumps({"ok": True, "on": False, "had": had},
                                       ensure_ascii=False)
                     self._send(200, body.encode("utf-8"), "application/json")
@@ -2732,7 +2757,7 @@ def _make_handler(bridge: LanBridge):
                 mode = str(data.get("mode") or "").strip().lower()
                 if mode not in _pp.MODES:
                     mode = _pp.parse_mode(str(data.get("when") or ""))
-                if not plan.set(at, mode):
+                if not plan.set(at, mode, src, code):
                     body = json.dumps({"ok": False, "why": "这个时间定不了"},
                                       ensure_ascii=False)
                     self._send(200, body.encode("utf-8"), "application/json")
