@@ -272,6 +272,15 @@ class RemoteServer:
         self.frames_out = 0
         self.frames_sent = 0
 
+        # 延迟分解：手机端每两秒报一次它那一侧的数字，这里只留最新一份。
+        # 不参与推流决策，纯诊断 —— 拿它回答「慢在链路上还是慢在本地处理上」。
+        self.lag: dict = {}
+        self._lag_at = 0.0
+        # 电脑这一段：从喂进编码器到吐出码流的耗时，滑动平均。
+        # 采集本身在 cam 线程里，这里量的是「采集拿到帧 → 编出 AU」。
+        self._last_feed = 0.0
+        self._enc_ms: float | None = None
+
         # 外网连入的痕迹：只用来判断「有人从门外面进来了」，不做鉴权。
         # 走隧道时对端 IP 永远是隧道客户端（常常就是 127.0.0.1），
         # 所以认的是请求里的 Host，而不是来源地址。
@@ -597,6 +606,7 @@ class RemoteServer:
                     self._notify("编码器退出")
                     break
                 fed_at = time.time()
+                self._last_feed = fed_at
                 # 编码器看门狗：帧一直在喂、ffmpeg 进程也没退，却一个码流都不吐。
                 # AMD 的 AMF 在上一个编码会话没被驱动彻底释放时会这样——新会话
                 # 初始化成功、照吃帧、stderr 一片空白、stdout 一个字节都没有，
@@ -708,7 +718,13 @@ class RemoteServer:
 
     def _on_au(self, au: bytes):
         self.frames_out += 1
-        self._last_au = time.time()
+        now = time.time()
+        self._last_au = now
+        if self._last_feed:
+            d = (now - self._last_feed) * 1000.0
+            # 偶尔会碰到编码器攒批吐 AU，那种间隔没有参考价值，别污染均值
+            if 0.0 <= d < 500.0:
+                self._enc_ms = d if self._enc_ms is None else self._enc_ms * 0.8 + d * 0.2
         au = self._ensure_headers(au)
         if self._loop:
             self._loop.call_soon_threadsafe(self._broadcast, au)
@@ -796,6 +812,12 @@ class RemoteServer:
                 self._set_quality(int(obj.get("h") or 0))
             except Exception:
                 pass
+            return True
+        if obj.get("k") == "lag":
+            # 手机端自己算的那一份：帧率、解码渲染耗时、帧间隔抖动、往返时延。
+            # 只收下不转发，桌面端面板来问的时候直接读。
+            self.lag = {k: v for k, v in obj.items() if k != "k"}
+            self._lag_at = time.time()
             return True
         if self.on_input:
             try:
@@ -899,7 +921,16 @@ class RemoteServer:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     try:
-                        self._handle_msg(json.loads(msg.data))
+                        obj = json.loads(msg.data)
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict) and obj.get("k") == "ping":
+                        # 手机端测链路往返：把它自己的时间戳原样带回去，别另造一个，
+                        # 否则算出来的不是往返时间。走同一个队列，和视频帧保持顺序。
+                        self._put(q, json.dumps({"type": "pong", "t": obj.get("t")}))
+                        continue
+                    try:
+                        self._handle_msg(obj)
                     except Exception:
                         pass
 
@@ -946,7 +977,19 @@ class RemoteServer:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     try:
-                        self._handle_msg(json.loads(msg.data))
+                        obj = json.loads(msg.data)
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict) and obj.get("k") == "ping":
+                        # 这条通道只有它在写，直接回，不必再排一次队
+                        try:
+                            await ws.send_str(json.dumps({"type": "pong",
+                                                          "t": obj.get("t")}))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        continue
+                    try:
+                        self._handle_msg(obj)
                     except Exception:
                         pass
         except (ConnectionResetError, asyncio.CancelledError):
