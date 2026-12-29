@@ -19,6 +19,14 @@ if not SRC.exists():
 if not NSIS.exists():
     sys.exit("没有 NSIS，先跑 _i1_getnsis.py 下载（或手动解压到 _nsis）")
 
+# 0) 先查更新说明：CHANGELOG 首条是不是本版、弹窗取的内容是不是同一份
+#    —— 以前出现过弹窗写着 v1.22.1、内容还是 v1.19 的旧条目，这里拦住
+rc = subprocess.run(
+    [sys.executable, str(ROOT / "自检_更新说明.py")], cwd=str(ROOT)
+).returncode
+if rc != 0:
+    sys.exit("更新说明自检没过（CHANGELOG.md 首条不是本版，或弹窗取到了旧条目），不出包")
+
 # 1) 版本号同步（幂等，跑多少次都一样）
 rc = subprocess.run(
     [sys.executable, str(ROOT / "sync_version.py")], cwd=str(ROOT)
