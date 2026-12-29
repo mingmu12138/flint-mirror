@@ -6,6 +6,12 @@ datas = [('assets', 'assets')]
 datas += [('CHANGELOG.md', '.')]
 binaries = []
 hiddenimports = []
+
+# gui.py 里这几个模块是惰性导入（_LazyModule），静态分析看不到字符串背后的依赖，
+# 不显式收进来，打包后第一次点录制 / 播放器 / 剪贴板页就会 ModuleNotFoundError。
+hiddenimports += ['core.ace', 'core.audioout', 'core.autoeq', 'core.crosshair',
+                  'core.recorder', 'core.music', 'core.musicapi',
+                  'core.clipboard_lan', 'core.scrcpy_tool']
 tmp_ret = collect_all('soundcard')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('comtypes')
