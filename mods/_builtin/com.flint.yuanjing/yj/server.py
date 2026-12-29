@@ -68,6 +68,51 @@ def _is_lan_peer(ip: str | None) -> bool:
     return any(addr in net for net in _LAN_NETS if net.version == addr.version)
 
 
+# ---------------------------------------------------------------------------
+# 外网自动降档
+#
+# 手机经 Tailscale 回来时走的是 DERP 中继，RTT 三百多毫秒、单流也就几百
+# KB/s。按局域网那套 1080p60 + 5M 往上推，手机端只能一直缓冲，越看越滞后。
+# 这里按「连进来的是谁」分两档：内网原样，外网统一压到 720p30 / 2M。
+# ---------------------------------------------------------------------------
+WAN_H = 720               # 外网档输出高度
+WAN_FPS = 30              # 外网档帧率
+WAN_BITRATE = 2_000_000   # 外网档码率上限
+
+_TS_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")   # Tailscale 自己的 IPv6 段
+
+
+def _net_of(remote: str | None) -> str:
+    """这条连接算「内网」还是「外网」。
+
+    Tailscale 的 100.64.0.0/10 一律算外网：它可能走直连也可能走 DERP 中继，
+    光看地址分不出来，宁可降一档也别让手机一直转圈。真要全速看，走家里
+    局域网那条 192.168 地址即可。
+    """
+    if not remote:
+        return "lan"
+    try:
+        addr = ipaddress.ip_address(str(remote).split("%")[0])
+    except ValueError:
+        return "wan"
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr.is_loopback or addr.is_link_local:
+            return "lan"
+        elif addr in _TS_V6:
+            return "wan"
+        else:
+            return "lan" if addr.is_private else "wan"
+    if addr.is_loopback:
+        return "lan"
+    if addr in ipaddress.ip_network("100.64.0.0/10"):
+        return "wan"
+    if addr.is_private or addr.is_link_local:
+        return "lan"
+    return "wan"
+
+
 @web.middleware
 async def _lan_only(request: web.Request, handler):
     if not _is_lan_peer(request.remote):
@@ -154,7 +199,7 @@ def _kept_creds():
 
         t = str(_get("token", "") or "")
         c = str(_get("code", "") or "")
-        if len(t) >= 10 and len(c) == 4 and c.isdigit():
+        if len(t) >= 10 and len(c) in (4, 6) and c.isdigit():
             return t, c
     except Exception:  # noqa: BLE001
         pass
@@ -217,6 +262,12 @@ class RemoteServer:
         self._client_since = 0.0   # 第一个观众连上来的时刻（首帧还没到时用）
         self._enc: H264Encoder | None = None
         self._enc_dead = 0         # 编码器连续几轮不出码流，攒够就降级到软编
+
+        # 外网自动降档：档位由连进来的客户端地址决定，见 _refresh_net_mode
+        self.auto_wan = True
+        self._net_mode = "lan"                         # lan / wan
+        self._pipe_net = None                          # 当前管线是按哪一档起的
+        self._client_net: dict[object, str] = {}       # 视频连接 -> lan/wan
 
         self.frames_out = 0
         self.frames_sent = 0
@@ -351,7 +402,7 @@ class RemoteServer:
                 self._thread = None
 
     # ---------- 采集编码线程 ----------
-    def _rebuild_capture(self, cam):
+    def _rebuild_capture(self, cam, fps: int | None = None):
         """采集链路断了就换一个新的。
 
         UAC 安全桌面、锁屏、显示器切换都会让 DXGI 的复制句柄失效，dxcam
@@ -367,31 +418,91 @@ class RemoteServer:
         for i in range(4):
             time.sleep(0.6)
             try:
-                return ScreenCapture(fps=self.fps).start(video_mode=True)
+                return ScreenCapture(fps=self.fps if fps is None else fps).start(video_mode=True)
             except Exception as e:
                 self._notify(f"重建采集失败（第 {i + 1} 次）：{e}")
         return cam
 
-    def bitrate_for(self, tw: int, th: int) -> int:
+    def bitrate_for(self, tw: int, th: int, cap: int | None = None) -> int:
         """按输出像素数给码率，基准是 960x540 用 5M。
 
         码率必须跟着像素数走：540p 用 5M 刚好，1080p 还是 5M 就是四分之一的
         密度，转视角这种全画面变化根本喂不满，编码器只能抬 QP，糊。
         按像素线性算而不是按高度分档，接 2K 屏、切原画都不用再调表。
         局域网带宽不是瓶颈，下限 4M、上限 24M。
+
+        cap 是外网档的硬上限：中继链路只有几百 KB/s，按像素算出来的 4M
+        下限根本塞不进去，这时候只认 cap。
         """
         base_px = 960 * 540
         px = max(1, tw * th)
         rate = 5_000_000 * px / base_px
         rate = max(4_000_000, min(24_000_000, rate))
+        if cap:
+            return int(min(rate, cap))
         return int(round(rate / 1_000_000)) * 1_000_000
 
-    def _new_encoder(self, w: int, h: int, tw: int, th: int) -> H264Encoder:
-        """按当前的采集/输出尺寸起一个编码器。"""
+    def _new_encoder(self, w: int, h: int, tw: int, th: int,
+                     fps: int | None = None, cap: int | None = None) -> H264Encoder:
+        """按当前的采集/输出尺寸起一个编码器。fps 不传就用默认的。"""
+        fps = self.fps if fps is None else fps
         return H264Encoder(
-            w, h, self.fps, bitrate=self.bitrate_for(tw, th), on_access_unit=self._on_au,
+            w, h, fps, bitrate=self.bitrate_for(tw, th, cap), on_access_unit=self._on_au,
             scale_to=(tw, th) if (tw, th) != (w, h) else None,
         ).start()
+
+    # ---------- 档位 ----------
+    def _active(self) -> tuple[int, int, int | None]:
+        """当前生效的（输出高度, fps, 码率上限）。
+
+        外网档统一压到 720p30 / 2M；局域网原样放行。页面手动挑的清晰度
+        在外网档下只当上限用 —— 挑 1080p 也压回 720p，不然那条链路撑不住。
+        """
+        h, fps, cap = self._target_h, self.fps, None
+        if self._net_mode == "wan":
+            h = min(h, WAN_H) if h else WAN_H
+            fps = min(fps, WAN_FPS)
+            cap = WAN_BITRATE
+        return h, fps, cap
+
+    def _refresh_net_mode(self):
+        """按当前连着的客户端重算档位，变了就把正在跑的管线换成新档。
+
+        只要还有一台是外网进来的，整个管线就按外网档跑：编码器是共用的，
+        不可能一半 1080p60 一半 720p30。
+
+        判断要不要重建，比的是「管线按哪档起的」而不是「档位变没变」：
+        客户端断开到重连往往只隔一两秒，管线那条空闲退出还没到时间，
+        光比档位会以为没事，结果新的局域网客户端接在一条 720p30 的旧管线上。
+        """
+        if not self.auto_wan:
+            want = "lan"
+        else:
+            want = "wan" if any(v == "wan" for v in self._client_net.values()) else "lan"
+        if want != self._net_mode:
+            self._net_mode = want
+            if want == "wan":
+                self._notify(f"外网接入，画面自动降到 {WAN_H}p{WAN_FPS}")
+            else:
+                self._notify("回到局域网，画面恢复原画质")
+        # 管线还没起来就别折腾：它启动时会自己读新档位。
+        # 只有「正在推流、推的还是旧档」才需要停掉重来。
+        running = bool(self._clients and self._thread and self._thread.is_alive())
+        if running and self._pipe_net and self._pipe_net != self._net_mode:
+            self._restart_pipeline_async()
+
+    def _restart_pipeline_async(self):
+        """重建管线：停采集 → 等 GPU 释放 → 还有人看就重开。"""
+        def work():
+            self._stop_pipeline()
+            # 停完不能马上起：GPU 那边的编码会话是进程退出之后才慢慢释放的，
+            # A 卡上 0.2 秒根本不够，新会话会「初始化成功但不出码流」。
+            # 多等这一秒，比事后靠看门狗重建便宜。
+            time.sleep(1.0)
+            if self._clients:
+                self._start_pipeline()
+
+        threading.Thread(target=work, daemon=True, name="yj-profile").start()
 
     def _pipeline(self):
         # 有人在看：这条线程活着期间按住「别睡」，屏保和关显示器都不会来。
@@ -400,25 +511,28 @@ class RemoteServer:
         cam = None
         by_idle = False
         try:
-            cam = ScreenCapture(fps=self.fps).start(video_mode=True)
+            self._pipe_net = self._net_mode     # 记下这条管线是按哪一档起的
+            want_h, want_fps, bit_cap = self._active()
+            cam = ScreenCapture(fps=want_fps).start(video_mode=True)
             w, h = cam.size
             if self.scale != 1.0:
                 w, h = int(w * self.scale) // 2 * 2, int(h * self.scale) // 2 * 2
             # 页面要的「720p / 540p」只影响输出高度，采集仍是原画，
             # 缩放交给 ffmpeg（-vf scale），Python 这边只改输出尺寸
             tw, th = w, h
-            if self._target_h and self._target_h < h:
-                th = self._target_h // 2 * 2
+            if want_h and want_h < h:
+                th = want_h // 2 * 2
                 tw = max(2, int(round(w * th / h)) // 2 * 2)
             self._size = (tw, th)
-            self._enc = self._new_encoder(w, h, tw, th)
+            self._enc = self._new_encoder(w, h, tw, th, fps=want_fps, cap=bit_cap)
             # 起编时刻要在编码器真起来之后才算：NVENC 释放上一次会话再建新的
             # 可能要好几百毫秒到几秒，把这段算进看门狗的 3 秒里，就会在编码器
             # 还在初始化时被判「没出码流」杀掉重建，用户看到的是刚连上黑一下。
             enc_t0 = time.time()
-            self._notify(f"已开始推流 {tw}x{th}@{self.fps} · {self._enc.encoder}"
-                         + f" · {self._enc.bitrate // 1_000_000}M"
-                         + ("" if (tw, th) == (w, h) else f"（原画 {w}x{h}）"))
+            self._notify(f"已开始推流 {tw}x{th}@{want_fps} · {self._enc.encoder}"
+                         + f" · {round(self._enc.bitrate / 1_000_000, 1)}M"
+                         + ("" if (tw, th) == (w, h) else f"（原画 {w}x{h}）")
+                         + ("（外网档）" if self._net_mode == "wan" else ""))
             self._broadcast_text({"type": "size", "w": tw, "h": th})
 
             black_at = 0.0     # 这一轮全黑是从什么时候开始的
@@ -449,7 +563,7 @@ class RemoteServer:
                     elif time.time() - no_frame_at > 3.0:
                         no_frame_at = 0.0
                         self._notify("采集断了，重建采集器")
-                        cam = self._rebuild_capture(cam)
+                        cam = self._rebuild_capture(cam, want_fps)
                         if cam is not None:
                             try:
                                 if cam.size != (w, h):
@@ -507,7 +621,7 @@ class RemoteServer:
                         set_encoder("libx264")
                         self._enc_dead = 0
                         self._notify("硬编码连续不出码流，改用 CPU 软编码")
-                    self._enc = self._new_encoder(w, h, tw, th)
+                    self._enc = self._new_encoder(w, h, tw, th, fps=want_fps, cap=bit_cap)
                     enc_t0 = time.time()   # 同起编：从新编码器真起来才计时
                     self._notify(f"编码器已重建 · {self._enc.encoder}")
         except Exception as e:  # 采不到屏、显卡异常等，如实报出来
@@ -528,6 +642,7 @@ class RemoteServer:
             self._enc = None
             awake.release()          # 不看了，把「别睡」放开
             self._idle_at = 0.0
+            self._pipe_net = None
             with self._pipe_lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
@@ -695,17 +810,7 @@ class RemoteServer:
         if height == self._target_h:
             return
         self._target_h = height
-
-        def work():
-            self._stop_pipeline()
-            # 停完不能马上起：GPU 那边的编码会话是进程退出之后才慢慢释放的，
-            # A 卡上 0.2 秒根本不够，新会话会「初始化成功但不出码流」。
-            # 多等这一秒，比事后靠看门狗重建便宜。
-            time.sleep(1.0)
-            if self._clients:
-                self._start_pipeline()
-
-        threading.Thread(target=work, daemon=True, name="yj-quality").start()
+        self._restart_pipeline_async()
 
     # ---------- HTTP / WS ----------
     async def _index(self, request: web.Request) -> web.Response:
@@ -763,6 +868,9 @@ class RemoteServer:
         # 再往深加就开始吃手感了：队列满时丢最旧，最坏延迟 ≈ 帧数 × 16.7 ms。
         q: asyncio.Queue = asyncio.Queue(maxsize=4)
         self._clients[ws] = q
+        # 这条连接是从哪儿来的，决定要不要降到外网档
+        self._client_net[ws] = _net_of(request.remote)
+        self._refresh_net_mode()
         if len(self._clients) == 1:
             self._client_since = time.time()
         # 不分「第一台」了：老连接还在收尾时新连接先到，只等 len==1 就开是
@@ -781,7 +889,9 @@ class RemoteServer:
                     break
                 await asyncio.sleep(0.03)
             w, h = self._size
-            await ws.send_str(json.dumps({"type": "hello", "w": w, "h": h, "fps": self.fps}))
+            await ws.send_str(json.dumps({"type": "hello", "w": w, "h": h,
+                                          "fps": self._active()[1],
+                                          "wan": self._net_mode == "wan"}))
         except Exception:
             pass
 
@@ -807,6 +917,8 @@ class RemoteServer:
         finally:
             reader.cancel()
             self._clients.pop(ws, None)
+            self._client_net.pop(ws, None)
+            self._refresh_net_mode()
             if self._clients:
                 # 还有人看：可能刚才正好是最后一台换了台机器，管线别停，
                 # 顺手确认一下它在跑（空档里被空闲逻辑停掉就靠这一下续上）
@@ -1002,8 +1114,31 @@ class RemoteServer:
         except Exception as e:
             self._notify(f"证书生成失败，退回明文 HTTP：{e}")
 
-        site = web.TCPSite(runner, "0.0.0.0", self.port, ssl_context=ctx)
-        await site.start()
+        import socket as _sock
+
+        def _mk_listener(_fam, _host):
+            _s = _sock.socket(_fam, _sock.SOCK_STREAM)
+            _s.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+            if _fam == _sock.AF_INET6:
+                try:
+                    _s.setsockopt(_sock.IPPROTO_IPV6, _sock.IPV6_V6ONLY, 1)
+                except OSError:
+                    pass
+            _s.bind((_host, self.port))
+            _s.listen(128)
+            _s.setblocking(False)
+            return _s
+
+        _sites = []
+        for _fam, _host in ((_sock.AF_INET6, "::"), (_sock.AF_INET, "0.0.0.0")):
+            try:
+                _st = web.SockSite(runner, _mk_listener(_fam, _host), ssl_context=ctx)
+                await _st.start()
+                _sites.append(_st)
+            except OSError:
+                pass
+        if not _sites:
+            raise OSError("8088 端口绑定失败")
 
         self._quit_evt = asyncio.Event()   # 桌面窗口关掉时用它优雅退出
         self._cur_task = asyncio.create_task(self._cursor_loop())
