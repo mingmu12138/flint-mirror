@@ -449,7 +449,19 @@ class Theme:
                     radius[k] = d
         self.radius = radius
         # 运行时临时覆盖（开着立绘时把底色透一点），不动磁盘上的皮肤文件
-        self.overrides: Dict[str, str] = {}
+        self._overrides: Dict[str, str] = {}
+        # recolor 的缓存：同一段内联样式在构造界面时会反复设置（上千次），
+        # 正则替换没必要重跑。overrides 一变就整表清掉，见下面的 setter。
+        self._rcache: Dict[str, str] = {}
+
+    @property
+    def overrides(self) -> Dict[str, str]:
+        return self._overrides
+
+    @overrides.setter
+    def overrides(self, value) -> None:
+        self._overrides = dict(value or {})
+        self._rcache.clear()
 
     # ---------- 取用 ----------
     def color(self, token: str, fallback: str = "") -> str:
@@ -482,6 +494,9 @@ class Theme:
         """老代码里写死的色值 → 当前皮肤对应的值。表里没有的原样返回。"""
         if not text or "#" not in text:
             return text
+        hit = self._rcache.get(text)
+        if hit is not None:
+            return hit
         colors = self.colors
 
         def sub(m: "re.Match[str]") -> str:
@@ -493,7 +508,10 @@ class Theme:
         out = _RE_HEX.sub(sub, text)
         # 主色的半透明写法（按钮底色那种）也要跟着换
         r, g, b = _hex_to_rgb(self.value("accent", "#20ffe0"))
-        return _RE_ACCENT_RGBA.sub(f"rgba({r}, {g}, {b}, ", out)
+        out = _RE_ACCENT_RGBA.sub(f"rgba({r}, {g}, {b}, ", out)
+        if len(self._rcache) < 4000:
+            self._rcache[text] = out
+        return out
 
 
 # ---------- 加载 ----------
