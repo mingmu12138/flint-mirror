@@ -10,6 +10,7 @@ import asyncio
 import os
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -715,6 +716,13 @@ def _build_page():
     status.setWordWrap(True)
     status.setStyleSheet("color: #9aa4b2;")
     right.addWidget(status)
+
+    # 延迟分解：手机连上来之后每两秒报一次它那一侧的数字，这里只显示最新一份。
+    # 三段分开写，是为了让人一眼看出慢在链路还是慢在本机处理。
+    diag = QtWidgets.QLabel("")
+    diag.setWordWrap(True)
+    diag.setStyleSheet("color: #6b7280; font-size: 11px;")
+    right.addWidget(diag)
     right.addStretch(1)
     hb.addLayout(right, 1)
     lay.addWidget(body)
@@ -855,6 +863,26 @@ def _build_page():
             status.setText("等待手机连接 · 有连接才开始采集")
         if _STATE["error"]:
             status.setText(_STATE["error"])
+
+        # 延迟分解：电脑这段（采集编码）和手机那段（解码绘制）各测各的，
+        # 链路用手机发的往返时间折半。三段加起来就是端到端的大概。
+        info = getattr(srv, "lag", None) or {}
+        enc = getattr(srv, "_enc_ms", None)
+        enc_txt = ("电脑 %.0fms" % enc) if enc is not None else "电脑 —"
+        if srv.client_count and info and (time.time() - float(getattr(srv, "_lag_at", 0) or 0)) <= 8:
+            dec = float(info.get("dec") or 0)
+            rtt = float(info.get("rtt") or 0)
+            half = rtt / 2.0
+            diag.setText(
+                "延迟  %s · 链路 %.0fms · 手机 %.1fms → 端到端≈%.0fms"
+                "（%.0ffps，帧间隔 %.1fms）"
+                % (enc_txt, half, dec, (enc or 0) + half + dec,
+                   float(info.get("fps") or 0), float(info.get("gap") or 0))
+            )
+        elif srv.client_count:
+            diag.setText("延迟  %s · 等手机那侧报到（旧版页面不会报）" % enc_txt)
+        else:
+            diag.setText("")
         pix = _qr_pixmap(url, 168)
         if pix is not None:
             qr.setPixmap(pix)
