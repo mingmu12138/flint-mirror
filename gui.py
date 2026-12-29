@@ -28,15 +28,57 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QTimer, Signal
 
-from core import (ace, artwork, audioout, apo, apo_setup, autoeq, eq_bus, automation, cacheclean, crosshair, capture,
-                    epicfree, music,
+class _LazyModule:
+    """模块的惰性外壳：真正 import 推迟到第一次用它的时候。
+
+    启动用不到的功能（录屏、音乐搜索、EQ、反作弊）就别付它的导入时间。
+    对外表现和普通模块一样 —— 属性访问原样转发，只是第一次会顺手加载。
+    """
+
+    __slots__ = ("_name", "_mod")
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._mod = None
+
+    def _load(self):
+        m = self._mod
+        if m is None:
+            import importlib
+
+            m = importlib.import_module(self._name)
+            self._mod = m
+        return m
+
+    def __getattr__(self, item):
+        return getattr(self._load(), item)
+
+    def __dir__(self):
+        return dir(self._load())
+
+
+from core import (artwork, apo, apo_setup, eq_bus, automation, cacheclean, capture,
+                    epicfree,
                     headset,
-                    musicapi, qqmusic, kugou, kuwo,
+                    qqmusic, kugou, kuwo,
                     daily_hud, df_intel, display, fps,
-                    clipboard_lan, fps_hud, ipc, ime, netspeed, power, powerplan, recorder, replay, scaling, spec,
+                    fps_hud, ipc, ime, netspeed, power, powerplan, replay, scaling, spec,
                     startup, steamaccount, steamlib, steamnames, storage, store, sysmon, theme,
-                    traypin, wupdate, musicbar, screenfilter, filterwin, scrcpy_tool, stats,
+                    traypin, wupdate, musicbar, screenfilter, filterwin, stats,
                     mcwin, macro, hwreport, autoclick)
+
+# 这几个只在点进某页或触发某个动作时才用得上。之前一次性导入占了启动三秒里的一截，
+# 改成用到再加载：第一次用它的功能会多等一下，换来窗口早点出来。
+# 前置条件（导入那一刻不被求值）由 _t_lazy_check.py 验过；打包靠 燧镜.spec 的 hiddenimports 兜住。
+ace = _LazyModule("core.ace")
+audioout = _LazyModule("core.audioout")
+autoeq = _LazyModule("core.autoeq")
+crosshair = _LazyModule("core.crosshair")
+recorder = _LazyModule("core.recorder")
+music = _LazyModule("core.music")
+musicapi = _LazyModule("core.musicapi")
+clipboard_lan = _LazyModule("core.clipboard_lan")
+scrcpy_tool = _LazyModule("core.scrcpy_tool")
 from core import player as mplayer
 from core import music_sources as msrc
 from core import notify as ntf
@@ -114,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.22.1"
+APP_VERSION = "v1.23.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -2760,6 +2802,30 @@ def _read_changelog():
     return out or None
 
 
+def _ver3(text) -> tuple:
+    """'v1.14.0' → (1, 14, 0)；认不出来当 (0, 0, 0)。"""
+    nums = []
+    for part in str(text or "").strip().lstrip("vV").split("."):
+        try:
+            nums.append(int(part))
+        except Exception:  # noqa: BLE001
+            nums.append(0)
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums[:3])
+
+
+def _welcome_should_pop(prev: str, cur: str) -> bool:
+    """「燧镜又更新啦」要不要弹。
+
+    只认 major.minor：补丁版（1.22.0 → 1.22.1）不打扰。
+    首次安装（prev 空）、装的比上次旧，都不弹。
+    """
+    if not str(prev or "").strip():
+        return False
+    return _ver3(prev)[:2] < _ver3(cur)[:2]
+
+
 class ChangeLogDialog(QtWidgets.QDialog):
     """更新日志：只读，能滚动，标日期。"""
 
@@ -2939,7 +3005,7 @@ QCheckBox { color: @fg-2; font-size: 12px; }
 class UpdateWelcomeDialog(QtWidgets.QDialog):
     """版本变了之后第一次开：这一版改了哪几条 + 赞赏码。
 
-    每次发版都得在 CHANGELOG 顶上留一条，弹窗只取最新那条。
+    lines 由 MainWindow._welcome_lines() 从 CHANGELOG.md 取，取不到才回退内置常量。
     """
 
     def __init__(self, parent, cur: str, lines: list):
@@ -10870,7 +10936,7 @@ class ToolsCard(QtWidgets.QFrame):
         # v1.19：手机端定时关机 —— 计时器归主窗口，bridge 只拿一个引用给 HTTP 线程读写状态
         self.lan.power = getattr(self.win, "power", None)
         self.lan.rec_provider = lambda: bool(
-            getattr(getattr(self.win, "recorder", None), "is_recording", False)
+            getattr(getattr(self.win, "_recorder", None), "is_recording", False)
         )
         # 先推一次开关态，手机页一打开就知道游戏模式开着没
         try:
@@ -16690,7 +16756,9 @@ class MainWindow(QtWidgets.QWidget):
             capture.set_root(getattr(cfg, "media_dir", "") or None)
         except Exception:  # noqa: BLE001
             pass
-        self.recorder = recorder.ScreenRecorder(self)
+        # 录屏器不在这里建：第一次真要录才建（见下面的 recorder 属性），
+        # 省掉启动时加载 QtMultimedia 的那几百毫秒
+        self._recorder = None
         self.replay = replay.ReplayBuffer()
         # 鼠标连点：线程本体跟着主窗口活，界面格子 / 小窗只是它的显示面
         self.clicker = autoclick.Clicker()
@@ -16815,8 +16883,8 @@ class MainWindow(QtWidgets.QWidget):
         self.fps_mon.changed.connect(self.fps_hud.set_value)
         self.fps_hud.admin_requested.connect(self._fps_restart_as_admin)
 
-        # 准星叠加层（默认关，开关在工具页）
-        self.crosshair = crosshair.CrosshairWindow(self.cfg)
+        # 准星叠加层（默认关，开关在工具页）：整屏窗口等真要显示时才建，见 crosshair 属性
+        self._crosshair = None
         if getattr(self.cfg, "cross_show", False):
             QTimer.singleShot(600, self.apply_crosshair)
 
@@ -18729,7 +18797,7 @@ class MainWindow(QtWidgets.QWidget):
 
         顺序是"先救数据再还原"——正在录的屏会先正常收尾保存，不会留个坏文件。
         """
-        recording = bool(getattr(self.recorder, "is_recording", False))
+        recording = bool(getattr(getattr(self, "_recorder", None), "is_recording", False))
         if confirm:
             head = "会把下面这些退回默认：\n\n"
             body = "· 分辨率 → 原生\n· 反作弊优化还原（并关掉自动守护）\n" \
@@ -18753,7 +18821,7 @@ class MainWindow(QtWidgets.QWidget):
         failed: list = []
 
         # 1) 录屏：先收尾保存
-        if getattr(self.recorder, "is_recording", False):
+        if getattr(getattr(self, "_recorder", None), "is_recording", False):
             try:
                 path = self.recorder.stop()
                 try:
@@ -19322,6 +19390,25 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    # ------------------------------------------------------------ 惰性控件
+    # 这两个原来是构造窗口时就建好。用不上的功能不该在启动时付账：
+    # 录屏器一建就要加载 QtMultimedia，准星层一建就多一个整屏透明窗口。
+    @property
+    def recorder(self):
+        r = getattr(self, "_recorder", None)
+        if r is None:
+            r = recorder.ScreenRecorder(self)
+            self._recorder = r
+        return r
+
+    @property
+    def crosshair(self):
+        c = getattr(self, "_crosshair", None)
+        if c is None:
+            c = crosshair.CrosshairWindow(self.cfg)
+            self._crosshair = c
+        return c
+
     @staticmethod
     def _ver_pair(text: str) -> tuple:
         """'v1.14.0' → (1, 14, 0)；认不出来就当 (0, 0, 0)。"""
@@ -19342,22 +19429,38 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def _welcome_lines(self) -> list:
+        """「又更新啦」要写的这一版改动：与更新日志同源，都读 CHANGELOG.md。
+
+        先按标题里的版本号找本机这一版；标题对不上就用最新一条。
+        内置 CHANGELOG 常量只是兜底 —— 它不跟发版走，别让它当主来源。
+        """
+        data = _read_changelog() or []
+        cur = self._ver_pair(APP_VERSION)
+        items = None
+        for title, its in data:
+            m = re.search(r"v(\d+\.\d+\.\d+)", str(title))
+            if m and self._ver_pair(m.group(1)) == cur:
+                items = its
+                break
+        if items is None and data:
+            items = data[0][1]
+        if not items:
+            items = [("t", i) for i in (CHANGELOG[0][1] if CHANGELOG else [])]
+        return [str(x).strip() for kind, x in items if kind == "t" and str(x).strip()]
+
     def _maybe_update_welcome(self) -> None:
         """版本一变就弹一次「燧镜又更新啦」，写的是这一版改了什么。
 
+        只认 major.minor：补丁版（1.22.0 → 1.22.1）不打扰。
         首次安装、装的比上次旧都不弹（没什么可说的）。
         """
         prev = str(getattr(self.cfg, "last_seen_version", "") or "").strip()
-        if not prev:
-            self._remember_version()  # 第一次装：只记下，不弹
-            return
-        a, b = self._ver_pair(prev), self._ver_pair(APP_VERSION)
-        if a == b or a > b:
+        if not _welcome_should_pop(prev, APP_VERSION):
             self._remember_version()
             return
         try:
-            lines = list(CHANGELOG[0][1]) if CHANGELOG else []
-            UpdateWelcomeDialog(self, APP_VERSION, lines).exec()
+            UpdateWelcomeDialog(self, APP_VERSION, self._welcome_lines()).exec()
         except Exception:  # noqa: BLE001
             pass
         self._remember_version()
@@ -20757,7 +20860,7 @@ class MainWindow(QtWidgets.QWidget):
         """丢给手机页的那一小份状态：游戏模式开着没、在录没、最近一张截图。"""
         rec = False
         try:
-            rec = bool(getattr(getattr(self, "recorder", None), "is_recording", False))
+            rec = bool(getattr(getattr(self, "_recorder", None), "is_recording", False))
         except Exception:  # noqa: BLE001
             rec = False
         shot = ""
@@ -21029,7 +21132,7 @@ class MainWindow(QtWidgets.QWidget):
         两种情况必须往外说：录到一半自己断了（编码器或设备掉了），
         以及一录半小时还没停 —— 这两件事人在游戏里都看不见。
         """
-        rec = getattr(self, "recorder", None)
+        rec = getattr(self, "_recorder", None)
         if rec is None:
             return
         try:
@@ -22790,7 +22893,7 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         """菜单和悬停提示共用的状态串：录屏 / 回放 / 帧率灯 / 密码窗 / ACE。"""
         try:
             parts = [
-                "录屏中" if getattr(self.win.recorder, "is_recording", False) else "未录屏",
+                "录屏中" if getattr(getattr(self.win, "_recorder", None), "is_recording", False) else "未录屏",
                 "回放 开" if getattr(self.win.replay, "is_running", False) else "回放 关",
                 "帧率灯 开" if getattr(self.cfg, "fps_show", False) else "帧率灯 关",
                 "密码窗 开" if getattr(self.cfg, "hud_show", False) else "密码窗 关",
@@ -22845,7 +22948,7 @@ class AppTray(QtWidgets.QSystemTrayIcon):
 
         a_rec = m.addAction("录屏")
         a_rec.setCheckable(True)
-        a_rec.setChecked(bool(getattr(self.win.recorder, "is_recording", False)))
+        a_rec.setChecked(bool(getattr(getattr(self.win, "_recorder", None), "is_recording", False)))
         a_rec.triggered.connect(lambda _checked: self.win.toggle_record())
 
         a_ace = m.addAction("反作弊优化")
