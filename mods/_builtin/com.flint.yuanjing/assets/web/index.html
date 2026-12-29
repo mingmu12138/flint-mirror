@@ -626,6 +626,18 @@
   let bytes = 0, frames = 0, lastStat = performance.now(), lastFrames = 0, lastBytes = 0;
   let statFps = 0, statMbps = 0;
 
+  // ---------- 延迟分解 ----------
+  // 每帧记两个本地时刻：收到（WebSocket 到）与画上去（VideoDecoder 输出）。
+  // 两者相减是本机这一段（解码 + 排队 + 绘制）。服务端那一段（采集 + 编码）
+  // 和链路往返由服务端与这里各自测，合起来才能判断慢在哪。
+  let recvQ = [];              // 还没画出来的帧的收到时刻，按解码顺序 FIFO
+  let decSum = 0, decN = 0;    // 本机段累加
+  let gapSum = 0, gapN = 0;    // 相邻帧间隔累加，用来看抖动
+  let lastRecvAt = 0;
+  let rttMs = 0;               // 输入通道实测往返，一半算单程链路
+  let lagAt = performance.now();
+  let lastPing = 0;
+
   function showMsg(text, isErr) {
     msg.textContent = text;
     msg.className = isErr ? "err" : "hint";
@@ -690,6 +702,8 @@
   }
 
   function draw(frame) {
+    const came = recvQ.length ? recvQ.shift() : 0;
+    if (came) { decSum += performance.now() - came; decN++; }
     if (!vw) {
       vw = frame.displayWidth; vh = frame.displayHeight;
       canvas.width = vw; canvas.height = vh;
@@ -718,6 +732,7 @@
   }
 
   function handleBinary(buf) {
+    const got = performance.now();
     if (!decoder) {
       if (!("VideoDecoder" in window)) {
         showMsg("这个浏览器不支持低延迟解码，请用 Chrome 打开（本机默认浏览器可能不行）", true);
@@ -731,6 +746,11 @@
     const isKey = list.some((n) => n.type === 5);
     // 积压太多就丢非关键帧，保住「最新画面」而不是慢慢追
     if (!isKey && decoder.decodeQueueSize > 3) return;
+    // 真喂进解码器的才记，丢掉的也记就会让统计对不上
+    recvQ.push(got);
+    if (recvQ.length > 60) recvQ.shift();
+    if (lastRecvAt) { gapSum += Math.abs(got - lastRecvAt); gapN++; }
+    lastRecvAt = got;
     decoder.decode(new EncodedVideoChunk({
       type: isKey ? "key" : "delta",
       timestamp: (ts += 1),
@@ -1066,6 +1086,7 @@
             if (m.wan) showMsg("外网连接，已自动降到 720p");
           }
           if (m.type === "size") resetVideo(m.w, m.h);    // 换了分辨率：解码器重建
+          if (m.type === "pong") rttMs = performance.now() - Number(m.t || 0);
           if (m.type === "sleep") {
             sleepEl.classList.toggle("on", !!m.on);
             if (m.on) sleepText(m.reason === "uac");
@@ -1166,6 +1187,8 @@
         if (m.type === "cur") {
           if (m.img) applyCursorImage(m.img);
           showCursor(m.x, m.y, m.v);
+        } else if (m.type === "pong") {
+          rttMs = performance.now() - Number(m.t || 0);
         }
       } catch (_) {}
     };
@@ -2295,6 +2318,30 @@
       lastFrames = frames; lastBytes = bytes; lastStat = now;
       const q = decoder ? decoder.decodeQueueSize : 0;
       hud.textContent = `${vw}x${vh}  ${statFps.toFixed(0)} fps  ${statMbps.toFixed(1)} Mbps  队列 ${q}`;
+
+      // 延迟分解：每 3 秒在输入通道上打一次往返，每 2 秒把本机这一段报给电脑。
+      // 报给电脑是为了让那边面板能算「端到端大概多少、大头在哪一段」，
+      // 网页这侧不留历史，刷新就没了。
+      if (now - lastPing > 3000) {
+        lastPing = now;
+        sendInput({ k: "ping", t: now });
+      }
+      if (now - lagAt >= 2000) {
+        const dec = decN ? decSum / decN : 0;
+        const gap = gapN ? gapSum / gapN : 0;
+        sendInput({
+          k: "lag",
+          fps: Number(statFps.toFixed(1)),
+          dec: Number(dec.toFixed(1)),      // 本机：收到 → 画出来
+          gap: Number(gap.toFixed(1)),      // 相邻两帧的间隔，抖动看它
+          rtt: Math.round(rttMs),           // 链路往返
+          q: q,                             // 解码队列积压
+          mbps: Number(statMbps.toFixed(1)),
+          w: vw, h: vh,
+        });
+        decSum = decN = gapSum = gapN = 0;
+        lagAt = now;
+      }
     }
   }, 1000);
 
