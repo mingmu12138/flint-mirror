@@ -60,11 +60,25 @@ class QQ:
             pass
         self.cookie_file = self.dir / "qq_cookie.json"
         self._load()
-        # 预热一次，把域 cookie 种上（否则接口偶尔返回空列表）
+        # 预热一次，把域 cookie 种上（否则接口偶尔返回空列表）。
+        # 这是一次纯网络往返，放在构造里会让主窗口白等一秒多，改到后台线程；
+        # 真正发请求时在 _wait_warm() 里等它收尾，等不到也不拦着。
+        self._warm = threading.Event()
+        threading.Thread(target=self._warmup, name="qqmusic-warm", daemon=True).start()
+
+    def _warmup(self) -> None:
         try:
             self.s.get("https://y.qq.com/", timeout=10)
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            self._warm.set()
+
+    def _wait_warm(self, timeout: float = 8.0) -> None:
+        """等预热跑完（最多 timeout 秒）。预热失败也照常发请求。"""
+        ev = getattr(self, "_warm", None)
+        if ev is not None:
+            ev.wait(timeout)
 
     # ---------------- 会话 ----------------
     @property
@@ -131,6 +145,7 @@ class QQ:
 
     def search(self, kw: str, limit: int = 30) -> List[Dict]:
         """搜索。QQ 这个接口连打会突然返回空，所以失败要退一步重来。"""
+        self._wait_warm()
         res: List[Dict] = []
         for attempt in range(3):
             res = self._search_once(kw, limit)
@@ -177,6 +192,7 @@ class QQ:
         mids = [str(m) for m in (mids or []) if m]
         if not mids:
             return {}
+        self._wait_warm()
         with self.lock:
             try:
                 body = {
