@@ -7,15 +7,15 @@ SetCompressorDictSize 64
 !include "FileFunc.nsh"
 
 !define APP_NAME "燧镜"
-!define APP_VER "1.21.0"
-!define APP_VER4 "1.21.0.0"
+!define APP_VER "1.22.0"
+!define APP_VER4 "1.22.0.0"
 !define APP_EXE "燧镜.exe"
 !define PUBLISHER "布鲁托是小馋猫"
 !define SRC_DIR "分发版\燧镜"
 !define REG_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\燧镜"
 
 Name "${APP_NAME}"
-OutFile "燧镜_v1.21.0_安装包.exe"
+OutFile "燧镜_v1.22.0_安装包.exe"
 InstallDir "$LOCALAPPDATA\Programs\燧镜"
 InstallDirRegKey HKCU "Software\燧镜" "InstallDir"
 RequestExecutionLevel user
@@ -23,7 +23,7 @@ RequestExecutionLevel user
 Icon "assets\icon.ico"
 UninstallIcon "assets\icon.ico"
 
-VIProductVersion "1.21.0.0"
+VIProductVersion "1.22.0.0"
 VIAddVersionKey "ProductName" "燧镜"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "燧镜 安装程序"
@@ -224,6 +224,9 @@ Section "主程序" SecMain
   ; config.json 是用户自己的设置，分发版里那份只是首次运行的默认值；
   ; 中途取消安装时恢复代码走不到，会把设置整个换成默认值。所以直接不铺它。
   File /r /x config.json "${SRC_DIR}\*.*"
+  ; 快捷方式指向独立的 ico：旧版 exe 图标被 shell 缓存住时，改 exe 里的资源
+  ; 桌面不会跟着变，用单独一份 ico 能立刻生效
+  File /oname=icon.ico "assets\icon.ico"
 
   ; ---- 把用户的东西放回来 ----
   ${If} ${FileExists} "$TEMP\燧镜_keep\config.json"
@@ -251,9 +254,9 @@ Section "主程序" SecMain
   ${EndIf}
 
   ; 快捷方式
-  CreateShortCut "$DESKTOP\燧镜.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+  CreateShortCut "$DESKTOP\燧镜.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
   CreateDirectory "$SMPROGRAMS\燧镜"
-  CreateShortCut "$SMPROGRAMS\燧镜\燧镜.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+  CreateShortCut "$SMPROGRAMS\燧镜\燧镜.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
   CreateShortCut "$SMPROGRAMS\燧镜\卸载 燧镜.lnk" "$INSTDIR\uninst.exe"
 
   ; 卸载信息（设置 → 应用 里能看到）
@@ -321,6 +324,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\_internal"
   RMDir /r "$INSTDIR\bundled"
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\使用说明.txt"
   Delete "$INSTDIR\恢复分辨率.bat"
   Delete "$INSTDIR\燧镜手机版_*.apk"
