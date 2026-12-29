@@ -1757,6 +1757,54 @@ def _safe_name(raw: str) -> str:
     return name[:120]
 
 
+def _safe_target(folder, raw: str):
+    """把客户端报的文件名落到 folder 里，越界一律返回 None。
+
+    四道关：原名不许带分隔符或 ..；过滤非法字符后不许空；去掉结尾的点和空格
+    （Windows 会把它们吃掉，是绕目录限制的常见手法）；realpath 之后必须仍在 folder 内。
+    只认名字不认路径 —— 客户端说传文件名，就只能当文件名。
+    """
+    raw = str(raw or "")
+    if not raw.strip():
+        return None
+    if "/" in raw or "\\" in raw or ".." in raw:
+        return None
+    name = "".join(c for c in raw.strip() if c not in '<>:"|?*\r\n\t')
+    name = name.strip(" .")
+    if not name or name in (".", ".."):
+        return None
+    if len(name) > 120:  # 太长 Windows 会直接报错，截断时把扩展名留住
+        stem, dot, ext = name.rpartition(".")
+        if dot and len(ext) <= 10:
+            name = stem[:120 - len(ext) - 1] + "." + ext
+        else:
+            name = name[:120]
+    try:
+        base = os.path.realpath(str(folder))
+        target = os.path.realpath(os.path.join(base, name))
+        if os.path.commonpath([base, target]) != base:
+            return None
+    except (OSError, ValueError):
+        return None
+    return Path(target)
+
+
+def _log_reject(where: str, raw: str, why: str = "") -> None:
+    """被拒的请求记一行，平时的正常传输不记，免得日志天天长。"""
+    try:
+        p = _app_dir() / "security.log"
+        line = "%s\t%s\t%s\t%s\n" % (
+            time.strftime("%Y-%m-%d %H:%M:%S"),
+            where,
+            why or "path",
+            str(raw)[:200].replace("\n", " "),
+        )
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
 CREATE_NO_WINDOW = 0x08000000
 FW_RULE_OLD = "燧镜剪贴板"          # 第一版：只放行专用网络，家用 WiFi 被标"公用"时会失效
 FW_RULE = "燧镜剪贴板-local"        # 第二版：按同子网放行，跟网络类别无关
@@ -2553,9 +2601,10 @@ def _make_handler(bridge: LanBridge):
                 self._send(200, body.encode("utf-8"), "application/json")
                 return
             if path == "/api/file":
-                name = _safe_name(self._q("name"))
-                target = bridge.share_dir / name
-                if not name or not target.is_file():
+                target = _safe_target(bridge.share_dir, self._q("name"))
+                if target is None or not target.is_file():
+                    if target is None:
+                        _log_reject("download", self._q("name"), "name")
                     self._send(404, b"not found")
                     return
                 self._send_file(target)
@@ -2753,11 +2802,16 @@ def _make_handler(bridge: LanBridge):
 
         # -------------------------------------------------------- 上传
         def _recv_file(self, length: int) -> None:
-            name = _safe_name(self._q("name"))
-            if not name or length <= 0:
+            raw = self._q("name")
+            name = _safe_name(raw)
+            folder = bridge.recv_dir()
+            target = _safe_target(folder, raw)
+            if target is None or length <= 0:
+                if length > 0:
+                    self._drain(length)
+                _log_reject("upload", raw, "name")
                 self._send(200, b'{"ok":false,"why":"name"}', "application/json")
                 return
-            folder = bridge.recv_dir()
             try:
                 free = shutil.disk_usage(str(folder)).free
             except OSError:
@@ -2768,11 +2822,10 @@ def _make_handler(bridge: LanBridge):
                 self._send(200, b'{"ok":false,"why":"space"}', "application/json")
                 return
 
-            target = folder / name
             if target.exists():  # 重名就别覆盖，加个序号
-                stem, suffix = os.path.splitext(name)
+                stem, suffix = os.path.splitext(target.name)
                 for i in range(1, 500):
-                    cand = folder / f"{stem}({i}){suffix}"
+                    cand = target.parent / f"{stem}({i}){suffix}"
                     if not cand.exists():
                         target = cand
                         break
