@@ -982,13 +982,33 @@
   hkRender();
 
   // ---------- WebSocket ----------
+  // 断线重连：0.5s 起，每次翻倍，最多等 8 秒。
+  // 原来固定 800ms 死磕：断网时手机一直发热、日志刷满，电脑那边也跟着被反复敲门。
   let retryTimer = null;
-  function reconnect(delay = 800) {
+  let retryN = 0;
+  const RETRY_MAX = 8000;
+  function reconnect(delay) {
     clearTimeout(retryTimer);
+    const base = (delay != null) ? delay : Math.min(RETRY_MAX, 500 * Math.pow(2, retryN));
+    retryN = Math.min(retryN + 1, 6);
+    const wait = Math.round(base * (0.8 + Math.random() * 0.4));   // 加抖动，别卡着整秒敲门
+    if (base >= 3000) showMsg(`网络没通，${Math.max(1, Math.round(wait / 1000))} 秒后重试`, true);
     // 每次重连都重新要一张票：电脑那边可能重启过，旧票已经作废了，
     // 拿着旧票一直重连就是无限 403，屏幕只剩黑底加一句「正在重试」。
-    retryTimer = setTimeout(() => { bootTried = false; connect(); }, delay);
+    retryTimer = setTimeout(() => { bootTried = false; connect(); }, wait);
   }
+
+  // 网络回来、或者从后台切回前台，不等退避计时器，立刻试一次
+  let everOpen = false;      // 从没连上过就别插手，开机那一下由 boot 自己连
+  function retryNow() {
+    if (!everOpen) return;
+    if (!ws || ws.readyState === 2 || ws.readyState === 3) {
+      retryN = 0;
+      reconnect(0);
+    }
+  }
+  window.addEventListener("online", retryNow);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) retryNow(); });
 
   // 地址里的票可能是旧的（电脑重启过、换过码）。先把票换新的再连，
   // 换不到就退回「输 4 位码」，或者用地址里那张试一次。
@@ -1023,6 +1043,8 @@
     showMsg("正在连接…");
 
     ws.onopen = () => {
+      retryN = 0;                 // 连上了就把退避清零，下次断了还是先快试
+      everOpen = true;
       showMsg("已连接");
       bar.style.display = "flex";
       cover.style.display = "flex";
@@ -1040,6 +1062,8 @@
             vw = m.w; vh = m.h;
             canvas.width = vw; canvas.height = vh; layout();
             if (resH) sendInput({ k: "q", h: resH });     // 记住上次挑的清晰度
+            // 外网档是服务端定的：从这里连进来会被压到 720p30，说一声免得以为坏了
+            if (m.wan) showMsg("外网连接，已自动降到 720p");
           }
           if (m.type === "size") resetVideo(m.w, m.h);    // 换了分辨率：解码器重建
           if (m.type === "sleep") {
