@@ -114,7 +114,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.22.0"
+APP_VERSION = "v1.22.1"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -15087,6 +15087,52 @@ class _GameCard(QtWidgets.QFrame):
         m.exec(self.mapToGlobal(pos))
 
 
+class _LazyPage(QtWidgets.QWidget):
+    """占位页：先插进 stack 占住位置，真正切过去时才建里面的东西。
+
+    Steam 库一建就要扫磁盘（libraryfolders.vdf、几十个 appmanifest、
+    封面缓存），单这一页就占启动一秒多。不点它就不该付这笔账。
+    """
+
+    def __init__(self, win, factory, hint: str = "正在加载…", parent=None):
+        super().__init__(parent)
+        self.setObjectName("Root")
+        self._win = win
+        self._factory = factory
+        self._page = None
+        self._lay = QtWidgets.QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(0)
+        self._tip = QtWidgets.QLabel(hint)
+        self._tip.setObjectName("Hint")
+        self._tip.setAlignment(Qt.AlignCenter)
+        self._lay.addWidget(self._tip)
+
+    def real(self):
+        """已经建好的真页；没建过返回 None。"""
+        return self._page
+
+    def ensure(self):
+        """建真页（只建一次）。"""
+        if self._page is not None:
+            return self._page
+        while self._lay.count():
+            it = self._lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._page = self._factory(self._win)
+        self._lay.addWidget(self._page)
+        return self._page
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if self._page is None:
+            # 先把"正在加载"这一帧画出来，下一轮再真建，切过去那一下不至于僵住
+            QTimer.singleShot(0, self.ensure)
+
+
 class SteamPage(QtWidgets.QWidget):
     """Steam 库：封面卡片墙，能装的直接启动，没装的直接去商店。"""
 
@@ -15316,6 +15362,7 @@ class SteamPage(QtWidgets.QWidget):
             notes.setdefault(aid, {"playtime": 0, "last": 0})
 
         root = steamlib.steam_dir()
+        covers = steamlib.local_covers(root)
         items = []
         for aid, note in notes.items():
             g = games.get(aid)
@@ -15334,7 +15381,7 @@ class SteamPage(QtWidgets.QWidget):
                     "library": str(g["library"]) if g else "",
                     "minutes": int(note.get("playtime") or 0),
                     "last": int(note.get("last") or 0),
-                    "cover_local": steamlib.local_cover(root, aid),
+                    "cover_local": covers.get(aid, ""),
                 }
             )
         items.sort(
@@ -15539,7 +15586,9 @@ class EpicPage(QtWidgets.QWidget):
         tip.setWordWrap(True)
         lay.addWidget(tip)
 
-        self.reload()
+        # 构造期不拉网络：这页在主窗还没显示时就被建好了，同步拉列表会拖住启动。
+        # 等界面铺出来再补一次，期间状态栏显示"正在拉…"。
+        QTimer.singleShot(1500, self.reload)
 
     # ---- 数据 -------------------------------------------------------
     def reload(self) -> None:
@@ -17559,7 +17608,7 @@ class MainWindow(QtWidgets.QWidget):
         self.stack.addWidget(self.music_page)
 
         # Steam 库 / Epic 喜加一：一个读本地台账，一个读公开免费列表
-        self.steam_page = SteamPage(self)
+        self.steam_page = _LazyPage(self, SteamPage, "正在读 Steam 库…")
         self.stack.addWidget(self.steam_page)
 
         self.epic_page = EpicPage(self)
@@ -19186,9 +19235,27 @@ class MainWindow(QtWidgets.QWidget):
 
         if self._art_tinted != on:
             self._art_tinted = on
-            self._sync_overrides()
+            self._sync_overrides_soon()
         self._sync_art_mask()
         self._sync_tool_backdrops()
+
+    def _sync_overrides_soon(self) -> None:
+        """外观覆盖值变了，等这一轮构造跑完再统一刷一次。
+
+        构造期 refresh_art 和 set_window_mode 会前后各改一次覆盖值，
+        每次都立刻重刷等于把上千条内联样式重放两遍。攒到一起，只留一次。
+        """
+        if getattr(self, "_ov_pending", False):
+            return
+        self._ov_pending = True
+        QTimer.singleShot(0, self._flush_overrides)
+
+    def _flush_overrides(self) -> None:
+        self._ov_pending = False
+        try:
+            self._sync_overrides()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("外观覆盖值重刷失败：%s", exc)
 
     def _sync_tool_backdrops(self) -> None:
         """工具窗口开着的话跟着换底：换图、关壁纸都当场生效，别留着上一张。"""
@@ -19967,6 +20034,11 @@ class MainWindow(QtWidgets.QWidget):
                 "radius-sm": "12",
                 "radius-btn": "12",
             })
+        # 覆盖值没变就别重刷：apply_theme() 要把上千条内联样式重放一遍，
+        # 启动时 refresh_art 和 set_window_mode 会前后各调一次，内容一模一样。
+        if d == getattr(self, "_ov_last", None):
+            return
+        self._ov_last = dict(d)
         theme.set_overrides(d)
         apply_theme()
         # 卡片背景是按 [glass=true] / [liquid=true] 选的样式，换皮后要重新
