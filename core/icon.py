@@ -74,15 +74,24 @@ def _paint(size: int) -> QtGui.QImage:
     return img
 
 
+_APP_ICON: Optional[QtGui.QIcon] = None
+
+
 def app_icon() -> QtGui.QIcon:
+    """程序图标。主窗、托盘、弹窗都要，建一次就够了（每建一次都要读文件/画图）。"""
+    global _APP_ICON
+    if _APP_ICON is not None:
+        return _APP_ICON
     p = icon_path()
     if p is not None:
         icon = QtGui.QIcon(str(p))
         if not icon.isNull():
+            _APP_ICON = icon
             return icon
     icon = QtGui.QIcon()
     for s in SIZES:
         icon.addPixmap(QtGui.QPixmap.fromImage(_paint(s)))
+    _APP_ICON = icon
     return icon
 
 
