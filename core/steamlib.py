@@ -260,6 +260,33 @@ def local_cover(root: Optional[Path] = None, appid: str = "") -> str:
     return ""
 
 
+def local_covers(root: Optional[Path] = None) -> Dict[str, str]:
+    """一次扫完整份封面缓存，返回 {appid: 封面路径}。
+
+    逐条调 local_cover 会给每个 appid 各做一次 rglob（递归 scandir），
+    几十个游戏就是几十次目录遍历。列表页要一次性铺完，所以这里走一遍树。
+    """
+    root = root or steam_dir()
+    if root is None:
+        return {}
+    base = Path(root) / "appcache" / "librarycache"
+    out: Dict[str, str] = {}
+    try:
+        for dirpath, _dirs, files in os.walk(base):
+            if "library_header.jpg" not in files:
+                continue
+            here = Path(dirpath)
+            try:
+                appid = here.relative_to(base).parts[0]
+            except (ValueError, IndexError):
+                continue
+            if appid:
+                out.setdefault(appid, str(here / "library_header.jpg"))
+    except OSError as exc:
+        log.debug("扫封面缓存失败：%s", exc)
+    return out
+
+
 def human(n: float) -> str:
     """字节换成人看的单位，步进 1024。"""
     try:
