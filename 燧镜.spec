@@ -2,6 +2,8 @@
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('assets', 'assets')]
+# 「更新日志」窗口直接读这份，界面与文档不再各写一份
+datas += [('CHANGELOG.md', '.')]
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('soundcard')
