@@ -156,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.23.0"
+APP_VERSION = "v1.24.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -20889,7 +20889,7 @@ class MainWindow(QtWidgets.QWidget):
             at = datetime.now() + timedelta(minutes=max(1, int(minutes)))
         except Exception:  # noqa: BLE001
             return
-        if not self.power.set(at, mode):
+        if not self.power.set(at, mode, source="桌面"):
             self.notify("phone.power", "没定上", "时间太近或超过了一天")
             return
         st = self.power.state()
