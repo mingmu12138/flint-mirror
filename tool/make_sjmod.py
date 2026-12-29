@@ -25,6 +25,9 @@ except Exception as e:  # pragma: no cover
 
 SKIP_DIRS = {"__pycache__", ".git", ".idea", ".vscode"}
 SKIP_SUFFIX = {".pyc", ".pyo", ".sjmod"}
+# 改动前的备份（xxx.py.bak_ipv6 这种）不进包：后缀是 .bak_xxx，
+# 只挡 .bak 会漏掉带后缀的那批
+SKIP_MARKS = (".bak",)
 
 
 def iter_files(root: Path):
@@ -35,6 +38,8 @@ def iter_files(root: Path):
         if any(part in SKIP_DIRS for part in rel.parts):
             continue
         if p.suffix.lower() in SKIP_SUFFIX:
+            continue
+        if any(m in p.name.lower() for m in SKIP_MARKS):
             continue
         yield p, rel
 
