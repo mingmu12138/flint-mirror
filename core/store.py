@@ -730,6 +730,13 @@ class Config:
         self.art_show: bool = True
         self.art_file: str = ""
         self.art_blur: int = 18
+        # 软件窗口内的壁纸跟着节日 / 季节走，默认开
+        self.art_auto: bool = True
+        # 电脑桌面壁纸跟着节日 / 季节走，默认关；开着时记下原来那张，关掉要还原
+        self.desk_auto: bool = False
+        self.desk_prev: str = ""
+        # 上一次按哪个主题铺的，跨天或换节日才重铺
+        self.auto_key: str = ""
         # 作用显示器：空 = 主屏；填设备名（\\.\DISPLAY2）就只切那一块
         self.screen_device: str = ""
         # 局域网剪贴板的通行口令：存下来，重启程序之后手机扫过的码还能用
@@ -1041,6 +1048,10 @@ class Config:
             self.art_blur = max(0, min(60, int(raw.get("art_blur", 18))))
         except (TypeError, ValueError):
             self.art_blur = 18
+        self.art_auto = bool(raw.get("art_auto", True))
+        self.desk_auto = bool(raw.get("desk_auto", False))
+        self.desk_prev = str(raw.get("desk_prev") or "")
+        self.auto_key = str(raw.get("auto_key") or "")
         self.machine_tag = str(raw.get("machine_tag") or "")
         self.guide_shown = bool(raw.get("guide_shown", False))
         self.bar_on = bool(raw.get("bar_on", True))
@@ -1349,6 +1360,10 @@ class Config:
             "art_show": self.art_show,
             "art_file": self.art_file,
             "art_blur": self.art_blur,
+            "art_auto": self.art_auto,
+            "desk_auto": self.desk_auto,
+            "desk_prev": self.desk_prev,
+            "auto_key": self.auto_key,
             "machine_tag": self.machine_tag,
             "guide_shown": self.guide_shown,
             "pages_hidden": list(self.pages_hidden or []),
