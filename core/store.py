@@ -732,6 +732,8 @@ class Config:
         self.art_blur: int = 18
         # 软件窗口内的壁纸跟着节日 / 季节走，默认开
         self.art_auto: bool = True
+        # 全屏截图前先把自己藏起来；框选截图不看这个开关，一律先让开
+        self.shot_hide: bool = True
         # 电脑桌面壁纸跟着节日 / 季节走，默认关；开着时记下原来那张，关掉要还原
         self.desk_auto: bool = False
         self.desk_prev: str = ""
@@ -1049,6 +1051,7 @@ class Config:
         except (TypeError, ValueError):
             self.art_blur = 18
         self.art_auto = bool(raw.get("art_auto", True))
+        self.shot_hide = bool(raw.get("shot_hide", True))
         self.desk_auto = bool(raw.get("desk_auto", False))
         self.desk_prev = str(raw.get("desk_prev") or "")
         self.auto_key = str(raw.get("auto_key") or "")
@@ -1361,6 +1364,7 @@ class Config:
             "art_file": self.art_file,
             "art_blur": self.art_blur,
             "art_auto": self.art_auto,
+            "shot_hide": self.shot_hide,
             "desk_auto": self.desk_auto,
             "desk_prev": self.desk_prev,
             "auto_key": self.auto_key,
