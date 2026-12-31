@@ -30,15 +30,22 @@ def main() -> int:
 
     # 1) 落点判定
     n = gui.ntf.Notifier()
-    n._fs_ttl = 0  # 别缓存，这台机器现在没全屏
-    check("重要 + 看不见 → 系统通知", n.place("important", key="a", window_visible=False), "notify")
-    n.forget("a")
-    check("重要 + 看得见 → 窗口内", n.place("important", key="b", window_visible=True), "inline")
-    check("轻提示 → 浮层", n.place("light", key="c", window_visible=True), "osd")
-    check("关闭 → 什么都不做", n.place("off", key="d", window_visible=True), "off")
+    n._fs_ttl = 0  # 别缓存
+    # 这台机器常年报 QUNS_BUSY（演示/勿扰），会把落点全压成角标；
+    # 落点判定本身要能判，所以这里把全屏挡掉，只验档位映射。
+    _real_fs = gui.ntf.in_fullscreen
+    gui.ntf.in_fullscreen = lambda: False
+    try:
+        check("重要 + 看不见 → 系统通知", n.place("important", key="a", window_visible=False), "notify")
+        n.forget("a")
+        check("重要 + 看得见 → 窗口内", n.place("important", key="b", window_visible=True), "inline")
+        check("轻提示 → 浮层", n.place("light", key="c", window_visible=True), "osd")
+        check("关闭 → 什么都不做", n.place("off", key="d", window_visible=True), "off")
+    finally:
+        gui.ntf.in_fullscreen = _real_fs
 
     # 2) 清单
-    check("条目数", len(ncat.ITEMS), 52)
+    check("条目数", len(ncat.ITEMS), 56)
     check("分组数", len(ncat.GROUPS), 10)
     check("三档文字", sorted(ncat.LEVEL_TEXT), ["important", "light", "off"])
     check("关键项不为空", len(ncat.CRITICAL) > 0, True)
