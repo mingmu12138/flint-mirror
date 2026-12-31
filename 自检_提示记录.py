@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import io
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -66,7 +67,11 @@ f_nudge = body(func(g_tree, "_nudge_pending"))
 ok("set_badge 把正文记下来", "_pending.append(text)" in f_set)
 ok("挂着的上限放到 30", "del self._pending[:-30]" in f_set)
 ok("不再只留 4 条", "del self._pending[:-4]" not in f_set)
+ok("提过的另存一份历史", "self._log.append(" in f_set)
+ok("历史带时刻", 'time.strftime("%H:%M")' in f_set)
+ok("历史上限 50 条", "del self._log[:-50]" in f_set)
 ok("clear_badge 还在", "self._pending = []" in f_clear and "setIcon(app_icon())" in f_clear)
+ok("撤角标不动历史", "_log" not in f_clear)
 
 # 死代码检查：clear_badge 除了定义，必须有人真的调
 ok("clear_badge 不再是死代码", "self.clear_badge()" in g_src,
@@ -74,12 +79,17 @@ ok("clear_badge 不再是死代码", "self.clear_badge()" in g_src,
 ok("提示记录窗看完就撤角标", 0 <= f_open.find("dlg.exec()") < f_open.find("self.clear_badge()"))
 ok("提示记录窗列的是同一条队列", 'items = list(getattr(self, "_pending", []) or [])' in f_open)
 ok("窗里给一条一条的正文", "for t in items:" in f_open and "box.addItem(str(t))" in f_open)
-ok("一条都没有时说清楚", '"角标已经撤了，下次有提示会再亮。"' in f_open)
+ok("一条都没有时说清楚", "没有未读。下次有提示，角标会再亮。" in f_open)
+ok("窗里有最近提过那一段", '"最近提过"' in f_open)
+ok("最近提过按时间倒着排", "for t in reversed(seen_items[-50:])" in f_open)
+ok("一条没提过也说明白", "还没提过什么。" in f_open)
+ok("窗放大了，两段都装得下", "dlg.resize(470, 520)" in f_open)
 ok("窗的样式跟皮肤走", 'dlg.setStyleSheet(qss()' in f_open and "theme.render" in f_open)
 ok("窗背景只补自己这一个", "QDialog { background: @bg-page; }" in f_open)
 
 ok("菜单里有提示记录", '"提示记录 · %d 条没看" % unread' in f_rebuild)
-ok("菜单只在有未读时出现", "if unread:" in f_rebuild)
+ok("菜单入口常驻", '"提示记录（没有未读）"' in f_rebuild and "elif self._log:" in f_rebuild)
+ok("一次都没提过也有入口", 'act_read = m.addAction("提示记录")' in f_rebuild)
 ok("点菜单开窗", "self._open_pending" in f_rebuild)
 ok("悬停提示保留未读段", '"有 %d 条提示没看（右键 → 提示记录）' in f_rebuild)
 ok("悬停提示仍带状态", "目标档位" in f_rebuild and 'self.setToolTip(tip)' in f_rebuild)
@@ -114,6 +124,8 @@ try:
        tray.toolTip()[:60])
     ok("悬停提示报了条数", "2 条提示没看" in tray.toolTip())
     ok("角标真的画上去了", tray.icon().cacheKey() != gui.app_icon().cacheKey())
+    ok("历史也记下了", len(tray._log) == 2, len(tray._log))
+    ok("历史带时刻", bool(re.match(r"\d\d:\d\d  ", tray._log[0])), tray._log[:1])
 
     for i in range(40):
         tray.set_badge(False, "第 %d 条" % i)
@@ -135,6 +147,7 @@ try:
     ok("看过之后角标撤了", tray._badge == "")
     ok("看过之后图标回到原样", tray.icon().cacheKey() == gui.app_icon().cacheKey())
     ok("看过之后悬停提示复原", tray.toolTip() == gui.APP_NAME, tray.toolTip()[:40])
+    ok("看过之后历史留着", len(tray._log) >= 40, len(tray._log))
 except Exception as exc:  # noqa: BLE001
     ok("离屏行为验证", False, "%s: %s" % (type(exc).__name__, str(exc)[:140]))
 
