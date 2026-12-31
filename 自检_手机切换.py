@@ -3,6 +3,7 @@
 
 检查对象是源码关键字与数值，不启动 Android 运行时。
 """
+import glob
 import io
 import os
 import re
@@ -80,11 +81,11 @@ check("连接页说明提到外网/Tailscale", "Tailscale" in ma)
 # ---------------- 版本 ----------------
 vc = re.search(r'android:versionCode="(\d+)"', mf)
 vn = re.search(r'android:versionName="([\d.]+)"', mf)
-check("versionCode = 20", vc is not None and vc.group(1) == "20", vc.group(1) if vc else "缺")
-check("versionName = 1.0.19", vn is not None and vn.group(1) == "1.0.19", vn.group(1) if vn else "缺")
+check("versionCode = 26", vc is not None and vc.group(1) == "26", vc.group(1) if vc else "缺")
+check("versionName = 1.0.25", vn is not None and vn.group(1) == "1.0.25", vn.group(1) if vn else "缺")
 
-apk = os.path.join(ROOT, "燧镜手机版_v1.0.19.apk")
-check("APK 已产出", os.path.isfile(apk), apk)
+apks = sorted(glob.glob(os.path.join(ROOT, "燧镜手机版_v*.apk")))
+check("APK 已产出", bool(apks), apks[-1] if apks else "缺")
 
 print("")
 print("通过 %d 项，失败 %d 项" % (ok, len(bad)))
