@@ -91,7 +91,7 @@ def test_plan() -> None:
 
     fired = []
     real_execute = P.execute
-    P.execute = lambda mode: fired.append(mode) or True   # 不真关机，只记账
+    P.execute = lambda mode, *a: fired.append(mode) or True   # 不真关机，只记账
     try:
         plan = P.Plan()
         check("一开始没计划", plan.state()["on"], False)
