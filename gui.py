@@ -156,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.24.3"
+APP_VERSION = "v1.25.0"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -16923,6 +16923,90 @@ class MusicPage(QtWidgets.QWidget):
 # ArtLayer 在 core/artbg.py：主窗口和各工具窗口贴的是同一层，不维护两份
 
 
+class _PowerWarnWin(QtWidgets.QWidget):
+    """到点前 1 分钟的小窗：撤销键就摆在眼前。
+
+    独立小窗、不进任务栏、出来也不抢焦点；全屏时主窗口那边不会叫它，
+    免得挡在游戏前面 —— 那时候靠系统通知和托盘角标，右键一样能撤。
+    """
+
+    def __init__(self, win):
+        super().__init__(
+            None,
+            QtCore.Qt.Tool
+            | QtCore.Qt.FramelessWindowHint
+            | QtCore.Qt.WindowStaysOnTopHint,
+        )
+        self.win = win
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        self.setFixedWidth(370)
+        self.setObjectName("PowerWarn")
+        self.setStyleSheet(
+            qss()
+            + theme.render(
+                """
+QWidget#PowerWarn {
+    background: @bg-page; border: 1px solid @line-1; border-radius: @radius-lg;
+}
+QLabel#PwHead { color: @fg-1; font-size: 15px; font-weight: 700; }
+QLabel#PwSub { color: @fg-2; font-size: 12px; }
+"""
+            )
+        )
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setSpacing(7)
+
+        self.head = QtWidgets.QLabel("还有 1 分钟关机")
+        self.head.setObjectName("PwHead")
+        lay.addWidget(self.head)
+
+        self.sub = QtWidgets.QLabel("")
+        self.sub.setObjectName("PwSub")
+        self.sub.setWordWrap(True)
+        lay.addWidget(self.sub)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        self.undo = QtWidgets.QPushButton("撤销计划")
+        self.undo.setObjectName("Primary")
+        self.undo.setMinimumWidth(96)
+        self.undo.clicked.connect(self._on_undo)
+        row.addWidget(self.undo)
+        self.ok = QtWidgets.QPushButton("就按计划走")
+        self.ok.setObjectName("Ghost")
+        self.ok.setMinimumWidth(100)
+        self.ok.clicked.connect(self.hide)
+        row.addWidget(self.ok)
+        lay.addLayout(row)
+
+    def set_text(self, mode_text: str, at_text: str, left: int) -> None:
+        mode_text = mode_text or "关机"
+        self.head.setText("还有 1 分钟%s" % mode_text)
+        self.sub.setText("%s · 现在撤还来得及；不理它，到点就%s。" % (
+            at_text or "", mode_text))
+
+    def pop_up(self) -> None:
+        """贴屏幕右下角出来，不抢焦点。"""
+        self.adjustSize()
+        try:
+            scr = (QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos())
+                   or QtGui.QGuiApplication.primaryScreen())
+            area = scr.availableGeometry()
+            self.move(area.right() - self.width() - 24,
+                      area.bottom() - self.height() - 24)
+        except Exception:  # noqa: BLE001
+            pass
+        self.show()
+        self.raise_()
+
+    def _on_undo(self) -> None:
+        self.hide()
+        self.win.cancel_power_plan()
+
+
 class MainWindow(QtWidgets.QWidget):
     # 后台线程探测完，用信号把结果递回主线程（工作线程里直接碰界面会崩）
     scan_result = QtCore.Signal(object)
@@ -17856,6 +17940,34 @@ class MainWindow(QtWidgets.QWidget):
         )
         self.toast_label.setMinimumWidth(0)
         foot.addWidget(self.toast_label, 1)
+
+        # 定时关机：窗口里也得看得见还剩多久，也在这儿能撤（托盘右键照样管用）
+        self.power_bar = QtWidgets.QFrame()
+        self.power_bar.setObjectName("PowerBar")
+        self.power_bar.setStyleSheet(
+            theme.render(
+                "QFrame#PowerBar { background: @bg-sunken;"
+                " border: 1px solid @line-1; border-radius: @radius-md; }\n"
+            )
+        )
+        self.power_bar.setVisible(False)
+        pb = QtWidgets.QHBoxLayout(self.power_bar)
+        pb.setContentsMargins(10, 1, 6, 1)
+        pb.setSpacing(8)
+        self.power_lab = QtWidgets.QLabel("")
+        self.power_lab.setObjectName("Small")
+        pb.addWidget(self.power_lab)
+        self.power_undo = QtWidgets.QPushButton("撤销")
+        self.power_undo.setObjectName("Ghost")
+        self.power_undo.setMinimumWidth(64)
+        self.power_undo.setToolTip("撤掉这个计划，倒计时一并停")
+        self.power_undo.clicked.connect(self.cancel_power_plan)
+        pb.addWidget(self.power_undo)
+        foot.addWidget(self.power_bar)
+        self._power_timer = QtCore.QTimer(self)
+        self._power_timer.setInterval(1000)
+        self._power_timer.timeout.connect(self._refresh_power_bar)
+
         tray_btn = QtWidgets.QPushButton("收进托盘")
         tray_btn.setObjectName("Ghost")
         tray_btn.clicked.connect(self.hide)
@@ -21113,13 +21225,79 @@ class MainWindow(QtWidgets.QWidget):
 
     def cancel_power_plan(self) -> None:
         had = self.power.cancel()
+        self._hide_power_warn()
         self.notify("phone.power", "计划撤了" if had else "本来就没定",
                     "关机倒计时也一并停了" if had else "")
+
+    def _refresh_power_bar(self) -> None:
+        """底部那条倒计时：剩多久、定在几点、点一下就撤。
+
+        以前只有托盘菜单标题上带着时刻，窗口开着反而看不见还剩多久。
+        """
+        bar = getattr(self, "power_bar", None)
+        if bar is None:
+            return
+        try:
+            st = self.power.state()
+        except Exception:  # noqa: BLE001
+            st = {}
+        if not st.get("on"):
+            bar.setVisible(False)
+            if getattr(self, "_power_timer", None) is not None:
+                self._power_timer.stop()
+            return
+        left = max(0, int(st.get("left", 0)))
+        if left >= 60:
+            left_text = "还剩 %d 分 %02d 秒" % (left // 60, left % 60)
+        else:
+            left_text = "还剩 %d 秒" % left
+        self.power_lab.setText(
+            "%s  %s  ·  %s" % (st.get("mode_text", "关机"),
+                               st.get("at_text", ""), left_text)
+        )
+        bar.setVisible(True)
+        if getattr(self, "_power_timer", None) is not None:
+            if not self._power_timer.isActive():
+                self._power_timer.start()
+
+    def _show_power_warn(self, mode_text: str, at_text: str, left: int) -> None:
+        """到点前 1 分钟把「撤销」摆到眼前，别让人去菜单里翻。
+
+        全屏多半是在游戏里，弹窗会挡人 —— 那种情况只走系统通知和角标，
+        托盘右键照样能撤。这里只认「真有前台窗口铺满屏幕」，
+        演示模式、勿扰这类状态不挡小窗：那正是需要人当场决定的时候。
+        """
+        try:
+            if ntf.foreground_fullscreen():
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if getattr(self, "power_warn", None) is None:
+                self.power_warn = _PowerWarnWin(self)
+            self.power_warn.set_text(mode_text, at_text, left)
+            self.power_warn.pop_up()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _hide_power_warn(self) -> None:
+        try:
+            w = getattr(self, "power_warn", None)
+            if w is not None:
+                w.hide()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_power_changed(self) -> None:
         try:
             if self.tray is not None:
                 self.tray.mark_dirty()
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_power_bar()
+        try:
+            if not self.power.state().get("on"):
+                self._hide_power_warn()
         except Exception:  # noqa: BLE001
             pass
 
@@ -21132,6 +21310,7 @@ class MainWindow(QtWidgets.QWidget):
         if left >= 60:
             sub = "%s · 现在撤还来得及" % st.get("at_text", "")
             self.notify("phone.power_soon", "还有 1 分钟%s" % text, sub, warn=True)
+            self._show_power_warn(text, st.get("at_text", ""), left)
         else:
             self.notify("phone.power_soon", "还有 %d 秒%s" % (int(left), text),
                         "要撤就现在", warn=True)
@@ -23078,6 +23257,8 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         self.setToolTip(APP_NAME)
         self._badge = ""
         self._pending: list = []
+        # 提过的都在这儿留一份（带时刻、读过也不删），给「最近提过」那一段用
+        self._log: list = []
 
     # ---- 托盘角标：全屏静默时唯一的落点，也用来兜"通知一闪而过没看见"
     def set_badge(self, critical: bool = False, text: str = "") -> None:
@@ -23101,6 +23282,8 @@ class AppTray(QtWidgets.QSystemTrayIcon):
             if text:
                 self._pending.append(text)
                 del self._pending[:-30]
+                self._log.append("%s  %s" % (time.strftime("%H:%M"), text))
+                del self._log[:-50]
             self._update_badge_tip()
         except Exception:  # noqa: BLE001
             pass
@@ -23132,15 +23315,17 @@ class AppTray(QtWidgets.QSystemTrayIcon):
             return 0
 
     def _open_pending(self) -> None:
-        """把挂着没看的提示列出来。
+        """把挂着没看的提示列出来，下面接着一段「最近提过」。
 
         之前正文只藏在悬停提示里，点开面板也看不见，角标更没人撤；
-        这里给它一个能看的窗口，关掉就算读过。
+        这里给它一个能看的窗口，关掉就算读过。读过的正文不从底下那段删 ——
+        「刚才到底提了什么」这句话，过一会儿人还想问得出来。
         """
         items = list(getattr(self, "_pending", []) or [])
+        seen_items = list(getattr(self, "_log", []) or [])
         dlg = QtWidgets.QDialog(self.win)
         dlg.setWindowTitle(APP_NAME + "  ·  提示记录")
-        dlg.resize(460, 340)
+        dlg.resize(470, 520)
         # 跟 UpdateDialog 一个路子：背景只补这一个窗口，不动全局 QSS_TEMPLATE
         dlg.setStyleSheet(qss() + theme.render("QDialog { background: @bg-page; }\n"))
 
@@ -23166,8 +23351,24 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         for t in items:
             box.addItem(str(t))
         if not items:
-            box.addItem("角标已经撤了，下次有提示会再亮。")
-        lay.addWidget(box, 1)
+            box.addItem("没有未读。下次有提示，角标会再亮。")
+        lay.addWidget(box, 3)
+
+        # 读过的不删：过一会儿人还想问「刚才到底提了什么」
+        sub = QtWidgets.QLabel("最近提过")
+        sub.setObjectName("Section")
+        lay.addWidget(sub)
+
+        seen_box = QtWidgets.QListWidget()
+        seen_box.setObjectName("PendingList")
+        seen_box.setWordWrap(True)
+        seen_box.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        seen_box.setFocusPolicy(QtCore.Qt.NoFocus)
+        for t in reversed(seen_items[-50:]):
+            seen_box.addItem(str(t))
+        if not seen_items:
+            seen_box.addItem("还没提过什么。")
+        lay.addWidget(seen_box, 2)
 
         btns = QtWidgets.QHBoxLayout()
         btns.addStretch(1)
@@ -23231,11 +23432,16 @@ class AppTray(QtWidgets.QSystemTrayIcon):
             tip = ("有 %d 条提示没看（右键 → 提示记录）\n" % unread) + tip
         self.setToolTip(tip)
 
+        # 入口常驻：没有未读也留着。只在有未读时冒出来，人主动去找反而找不到
         if unread:
             act_read = m.addAction("提示记录 · %d 条没看" % unread)
-            act_read.triggered.connect(
-                lambda _checked: QtCore.QTimer.singleShot(0, self._open_pending))
-            m.addSeparator()
+        elif self._log:
+            act_read = m.addAction("提示记录（没有未读）")
+        else:
+            act_read = m.addAction("提示记录")
+        act_read.triggered.connect(
+            lambda _checked: QtCore.QTimer.singleShot(0, self._open_pending))
+        m.addSeparator()
 
         act_panel = m.addAction("打开控制面板  (Ctrl+Alt+M)")
         act_panel.triggered.connect(self.win.show_panel)
