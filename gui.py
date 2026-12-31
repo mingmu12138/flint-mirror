@@ -156,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.24.2"
+APP_VERSION = "v1.24.3"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -429,6 +429,11 @@ QPlainTextEdit#LogView {
     color: @fg-1; font-family: "Consolas", "Cascadia Mono", "Courier New";
     font-size: 11.5px; padding: 8px; selection-background-color: @accent-line;
 }
+QListWidget#PendingList {
+    background: @bg-sunken; border: 1px solid @line-1; border-radius: @radius-md;
+    color: @fg-1; font-size: 12.5px; padding: 6px;
+}
+QListWidget#PendingList::item { padding: 6px 4px; border-bottom: 1px solid @line-sep; }
 QLabel#Section { font-size: 14px; font-weight: 600; color: @fg-0; }
 QLabel#ResValue { font-size: 21px; font-weight: 700; color: @accent; }
 QLabel#Hint { color: @fg-2; font-size: 12.5px; }
@@ -22246,6 +22251,28 @@ class MainWindow(QtWidgets.QWidget):
         self.raise_()
         self.activateWindow()
         self.refresh_resolution()
+        self._nudge_pending()
+
+    def _nudge_pending(self) -> None:
+        """面板一打开就把话说明白：角标点着，正文在托盘右键的提示记录里。
+
+        同一条数只叫一次，别每次开面板都来一句。
+        """
+        n = 0
+        try:
+            n = len(getattr(getattr(self, "tray", None), "_pending", []) or [])
+        except Exception:  # noqa: BLE001
+            n = 0
+        if not n:
+            self._pending_nudged = 0
+            return
+        if n == getattr(self, "_pending_nudged", 0):
+            return
+        self._pending_nudged = n
+        try:
+            self.toast("提示没看：有 %d 条，托盘点右键" % n)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------
     # ACE 扫盘限制
@@ -23073,7 +23100,7 @@ class AppTray(QtWidgets.QSystemTrayIcon):
             self._badge = "critical" if critical else "normal"
             if text:
                 self._pending.append(text)
-                del self._pending[:-4]
+                del self._pending[:-30]
             self._update_badge_tip()
         except Exception:  # noqa: BLE001
             pass
@@ -23096,6 +23123,64 @@ class AppTray(QtWidgets.QSystemTrayIcon):
             self.setToolTip(APP_NAME + "  ·  " + head + "\n" + "\n".join(self._pending))
         except Exception:  # noqa: BLE001
             pass
+
+    def pending_count(self) -> int:
+        """还挂着没看的条数，角标和菜单共用这一个数。"""
+        try:
+            return len(self._pending)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _open_pending(self) -> None:
+        """把挂着没看的提示列出来。
+
+        之前正文只藏在悬停提示里，点开面板也看不见，角标更没人撤；
+        这里给它一个能看的窗口，关掉就算读过。
+        """
+        items = list(getattr(self, "_pending", []) or [])
+        dlg = QtWidgets.QDialog(self.win)
+        dlg.setWindowTitle(APP_NAME + "  ·  提示记录")
+        dlg.resize(460, 340)
+        # 跟 UpdateDialog 一个路子：背景只补这一个窗口，不动全局 QSS_TEMPLATE
+        dlg.setStyleSheet(qss() + theme.render("QDialog { background: @bg-page; }\n"))
+
+        lay = QtWidgets.QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(10)
+
+        head = QtWidgets.QLabel(
+            ("有 %d 条提示没看" % len(items)) if items else "没有未读提示")
+        head.setObjectName("Section")
+        lay.addWidget(head)
+
+        tip = QtWidgets.QLabel("关掉这扇窗就算读过了，托盘角标一起撤。")
+        tip.setObjectName("Small")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        box = QtWidgets.QListWidget()
+        box.setObjectName("PendingList")
+        box.setWordWrap(True)
+        box.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        box.setFocusPolicy(QtCore.Qt.NoFocus)
+        for t in items:
+            box.addItem(str(t))
+        if not items:
+            box.addItem("角标已经撤了，下次有提示会再亮。")
+        lay.addWidget(box, 1)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch(1)
+        ok = QtWidgets.QPushButton("知道了")
+        ok.setObjectName("Ghost")
+        ok.setMinimumWidth(96)
+        ok.clicked.connect(dlg.accept)
+        btns.addWidget(ok)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+
+        dlg.exec()
+        self.clear_badge()
 
     def _on_activate(self, reason) -> None:
         if reason == QtWidgets.QSystemTrayIcon.Context:
@@ -23136,11 +23221,21 @@ class AppTray(QtWidgets.QSystemTrayIcon):
         w, h = display.get_current()
         nw, nh, _ = self.cfg.native
         state = self.win_state_text()
-        self.setToolTip(
+        tip = (
             f"{APP_NAME}  ·  {w} × {h} ({ratio_text(w, h)})\n"
             f"目标档位 {self.cfg.target[0]} × {self.cfg.target[1]} -> 原生 {nw} × {nh}\n"
             + " · ".join(state)
         )
+        unread = len(self._pending)
+        if unread:
+            tip = ("有 %d 条提示没看（右键 → 提示记录）\n" % unread) + tip
+        self.setToolTip(tip)
+
+        if unread:
+            act_read = m.addAction("提示记录 · %d 条没看" % unread)
+            act_read.triggered.connect(
+                lambda _checked: QtCore.QTimer.singleShot(0, self._open_pending))
+            m.addSeparator()
 
         act_panel = m.addAction("打开控制面板  (Ctrl+Alt+M)")
         act_panel.triggered.connect(self.win.show_panel)
