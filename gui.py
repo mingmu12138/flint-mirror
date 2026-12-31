@@ -156,7 +156,7 @@ from core.store import (
 
 APP_NAME = "燧镜"
 APP_NAME_EN = "FLINT MIRROR"
-APP_VERSION = "v1.24.1"
+APP_VERSION = "v1.24.2"
 APP_AUTHOR = "布鲁托是小馋猫"
 
 # ---------------------------------------------------------------------------
@@ -7025,6 +7025,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self.replay_cache_info = QtWidgets.QLabel(self.win.replay_cache_text())
         self.replay_cache_info.setObjectName("Small")
         lay.addWidget(self.replay_cache_info)
+
+        # ---------- 截图 ----------
+        lay.addWidget(self._group("截图"))
+        self.chk_shot_hide = QtWidgets.QCheckBox("全屏截图前先隐藏燧镜窗口")
+        self.chk_shot_hide.setToolTip(
+            "截完自己回来。关掉就会把燧镜自己一起截进去；"
+            "框选截图不吃这个开关，一律先让开。")
+        self.chk_shot_hide.setChecked(bool(getattr(self.cfg, "shot_hide", True)))
+        self.chk_shot_hide.toggled.connect(self.win.set_shot_hide)
+        lay.addWidget(self.chk_shot_hide)
 
         # ---------- 素材存放位置 ----------
         lay.addWidget(self._group("素材存放位置（截图 + 录屏成品 + 素材库）"))
@@ -17298,10 +17308,16 @@ class MainWindow(QtWidgets.QWidget):
         shot_menu = QtWidgets.QMenu(shot_btn)
         shot_menu.setStyleSheet(qss())
         shot_menu.addAction("全屏截图  (Ctrl+Alt+S)", self.shot_full)
+        act_hide = shot_menu.addAction("全屏截图时隐藏燧镜")
+        act_hide.setCheckable(True)
+        act_hide.setChecked(bool(getattr(self.cfg, "shot_hide", True)))
+        act_hide.toggled.connect(self.set_shot_hide)
+        self.act_shot_hide = act_hide
         shot_menu.addAction("框选截图  (Ctrl+Alt+Shift+S)", self.shot_region)
         shot_menu.addAction("3 秒后截当前窗口", self.shot_delayed)
         shot_menu.addSeparator()
         shot_menu.addAction("打开素材页", self.show_media)
+        shot_menu.aboutToShow.connect(self._sync_shot_hide_act)
         shot_btn.setMenu(shot_menu)
         quick_row.addWidget(shot_btn)
 
@@ -21011,9 +21027,26 @@ class MainWindow(QtWidgets.QWidget):
             self.toast("每日密码悬浮窗：已关闭")
 
     # ------------------------------------------------------------ 截图与素材
+    def set_shot_hide(self, on: bool) -> None:
+        """全屏截图时要不要先把自己藏起来；框选截图不看这个开关。"""
+        self.cfg.shot_hide = bool(on)
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _sync_shot_hide_act(self) -> None:
+        """菜单每次弹出来都照配置重勾一次，免得和设置页对不上。"""
+        act = getattr(self, "act_shot_hide", None)
+        if act is None:
+            return
+        act.blockSignals(True)
+        act.setChecked(bool(getattr(self.cfg, "shot_hide", True)))
+        act.blockSignals(False)
+
     def shot_full(self, label: str = "全屏") -> None:
-        """全屏截图：先把自己藏起来，抓完再回来。"""
-        self._shot_restore = self.isVisible()
+        """全屏截图：默认先把自己藏起来，抓完再回来（设置里能关掉）。"""
+        self._shot_restore = self.isVisible() and bool(getattr(self.cfg, "shot_hide", True))
         if self._shot_restore:
             self.hide()
             QTimer.singleShot(260, lambda: self._do_full_shot(label))
@@ -21164,15 +21197,23 @@ class MainWindow(QtWidgets.QWidget):
         self._after_shot(path)
 
     def shot_region(self) -> None:
-        """框选截图：全屏遮罩上拉一个框。"""
-        try:
-            pixmap, geo = capture.grab_screen()
-        except Exception as exc:  # noqa: BLE001
-            self.notify("shot.fail", "截图失败", str(exc)[:40], warn=True)
-            return
+        """框选截图：先让开、等桌面重绘完再抓底图，抓完才拉框。"""
         self._shot_restore = self.isVisible()
         if self._shot_restore:
             self.hide()
+            QTimer.singleShot(260, self._do_region_shot)
+        else:
+            self._do_region_shot()
+
+    def _do_region_shot(self) -> None:
+        try:
+            pixmap, geo = capture.grab_screen()
+        except Exception as exc:  # noqa: BLE001
+            if getattr(self, "_shot_restore", False):
+                self.show()
+                self._shot_restore = False
+            self.notify("shot.fail", "截图失败", str(exc)[:40], warn=True)
+            return
         self._picker = capture.RegionPicker(
             pixmap,
             geo,
@@ -21187,6 +21228,8 @@ class MainWindow(QtWidgets.QWidget):
     def _region_cancel(self) -> None:
         if getattr(self, "_shot_restore", False):
             self.show()
+            self.raise_()
+            self.activateWindow()
             self._shot_restore = False
 
     def _region_done(self, pixmap, rect) -> None:
